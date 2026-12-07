@@ -25,9 +25,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function normalizeId(id: string): string | null {
-  const bvid = id.match(/bv1[0-9A-Za-z]{9}/i)?.[0]
+  const bvid = id.match(/^bv1[0-9A-Za-z]{9}$/i)?.[0]
   if (bvid) return `BV${bvid.slice(2)}`
-  const avid = id.match(/av\d+/i)?.[0]
+  const avid = id.match(/^av\d+$/i)?.[0]
   return avid ? avid.toLowerCase() : null
 }
 
@@ -44,6 +44,11 @@ function createVideoTarget(id: string, page: number): ResolvedVideoTarget | null
     return { kind: 'video', aid: normalized.slice(2), page }
   }
   return { kind: 'video', bvid: normalized, page }
+}
+
+function createDirectShortVideoTarget(code: string, page: number): ResolvedVideoTarget | null {
+  if (!/^(?:BV1[0-9A-Za-z]{9}|av\d+)$/.test(code)) return null
+  return createVideoTarget(code, page)
 }
 
 function parseBilibiliUrl(rawUrl: string): BilibiliTarget | null {
@@ -132,12 +137,13 @@ export function parseBilibiliContent(content: string, parseStandaloneIds: boolea
     pushTarget(parseBilibiliUrl(cleanUrl(match[0])))
   }
 
-  const shortPattern = /(?:(?:https?:\/\/)?(?:www\.)?(b23\.tv|bili(?:22|23|33|2233)\.cn)\/([A-Za-z0-9]+))/gi
+  const shortPattern = /(?:https?:\/\/|(?:^|[^A-Za-z0-9.-]))(?:www\.)?(b23\.tv|bili(?:22|23|33|2233)\.cn)\/([A-Za-z0-9]+)(?![A-Za-z0-9_-])/gi
   for (const match of normalized.matchAll(shortPattern)) {
     const tail = normalized.slice(match.index + match[0].length)
-    const query = tail.match(/^\?([^\s<>"']*)/)?.[1] ?? ''
+    if (/^\/[^/?#\s<>"']/.test(tail)) continue
+    const query = tail.match(/^\/?\?([^\s<>"']*)/)?.[1] ?? ''
     const page = parsePage(new URLSearchParams(query))
-    const direct = createVideoTarget(match[2], page)
+    const direct = createDirectShortVideoTarget(match[2], page)
     if (direct) {
       pushTarget(direct)
     } else {
