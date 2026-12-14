@@ -85,6 +85,7 @@ export interface SessionEventOptions {
 }
 
 export interface ElementsToOneBotOptions {
+  resolveQuoteId?: (id: string) => string
   selfId?: string
   botUserId?: string
   messageIdMapper?: MessageIdMapper
@@ -96,6 +97,7 @@ export interface OneBotToElementsOptions {
 }
 
 export interface SendWithSessionOptions {
+  onQQReference?: (selfId: string, channelId: string, referenceId: string) => void
   autoPassiveReply?: boolean
   passiveReplyCache?: PassiveReplyCache
   hasExplicitReply?: boolean
@@ -346,7 +348,11 @@ async function createMessageEvent(
   const userId = await encodeStringId(session.userId || '', ctx)
   const isQQ = isQQOfficialPlatform(session.platform)
 
+  const resolveQuoteId = (id: string) => session.platform === 'qq'
+    ? mapper.resolveQQReference(session.selfId, session.channelId || session.guildId, id)
+    : id
   const messageSegments = await elementsToOneBotMessage(session.elements || [], ctx, session.platform, {
+    resolveQuoteId,
     selfId: session.selfId,
     botUserId: (session as any).bot?.user?.id,
     messageIdMapper: mapper,
@@ -355,7 +361,9 @@ async function createMessageEvent(
   // Prepend reply segment when Koishi exposes quoted message on `session.quote`
   const quoteId = session.quote?.id || (session.quote as any)?.messageId
   if (quoteId && !messageSegments.some(seg => seg.type === 'reply')) {
-    const mappedQuoteId = mapper.toNumeric(String(quoteId), {
+    // A reply must not overwrite the original message's group or bot routing metadata.
+    const platformId = resolveQuoteId(String(quoteId))
+    const mappedQuoteId = mapper.toNumeric(platformId, mapper.hasPlatform(platformId) ? undefined : {
       channelId: session.channelId || session.guildId,
       guildId: session.guildId,
       isDirect: session.isDirect,
@@ -576,7 +584,7 @@ export async function elementsToOneBotMessage(
       continue
     }
 
-    const segment = await elementToSegment(element, ctx, mapper)
+    const segment = await elementToSegment(element, ctx, mapper, options.resolveQuoteId)
     if (segment) {
       result.push(segment)
       hasEmittedContent = true
@@ -591,6 +599,7 @@ async function elementToSegment(
   element: h,
   ctx: any,
   mapper: MessageIdMapper = defaultMessageIdMapper,
+  resolveQuoteId?: (id: string) => string,
 ): Promise<OneBotMessage | null> {
   switch (element.type) {
     case 'text':
@@ -678,7 +687,7 @@ async function elementToSegment(
       if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
         return null
       }
-      const mappedId = mapper.toNumeric(String(rawId))
+      const mappedId = mapper.toNumeric(resolveQuoteId?.(String(rawId)) ?? String(rawId))
       return {
         type: 'reply',
         data: { id: mappedId },
@@ -1657,6 +1666,17 @@ export async function sendWithSession(
         passiveSession?.seq ?? 'n/a',
         result,
       )
+      const firstId = Array.isArray(result) ? result[0] : result
+      if (firstId && !isPrivate && targetBot.platform === 'qq' && options.onQQReference) {
+        const channelId = passiveSession?.channelId || targetChannelId
+        // Optional adapter extension. A failed lookup must never retry an already sent message.
+        try {
+          const ref = targetBot.messageReferences?.get?.(channelId, firstId)
+          if (typeof ref === 'string') options.onQQReference(targetBot.selfId, channelId, ref)
+        } catch (error) {
+          logInfo('[onebot:msg-id] Could not read QQ reference: %s', formatError(error))
+        }
+      }
       return result
     } catch (error) {
       const errMsg = formatError(error)

@@ -102,6 +102,23 @@ test('MessageIdMapper enforces maxSize with LRU eviction and refreshes recency o
   assert.equal(mapper.toPlatform(idD), 'ROBOT1.0_D')
 })
 
+test('QQ reference aliases stay scoped to their bot, group and original cache entry', () => {
+  const mapper = new MessageIdMapper({ maxSize: 2 })
+  const ref = 'REFIDX_42'
+  mapper.rememberQQReference(mapper.toNumeric('FIRST'), 'bot', 'group', ref)
+  assert.equal(mapper.resolveQQReference('bot', 'group', ref), 'FIRST')
+  assert.equal(mapper.resolveQQReference('other', 'group', ref), ref)
+  assert.equal(mapper.resolveQQReference('bot', 'other', ref), ref)
+  mapper.rememberQQReference(mapper.toNumeric('SECOND'), 'bot', 'group', ref)
+  mapper.toNumeric('THIRD')
+  assert.equal(mapper.resolveQQReference('bot', 'group', ref), 'SECOND')
+  mapper.toNumeric('FOURTH')
+  assert.equal(mapper.resolveQQReference('bot', 'group', ref), ref)
+  mapper.rememberQQReference(mapper.toNumeric('FIFTH'), 'bot', 'group', ref)
+  mapper.clear()
+  assert.equal(mapper.resolveQQReference('bot', 'group', ref), ref)
+})
+
 test('MessageIdMapper wraps cleanly from INT32_MAX back to 1 while skipping occupied IDs', () => {
   const mapper = new MessageIdMapper({ maxSize: 10, initialId: INT32_MAX - 1 })
 

@@ -387,6 +387,62 @@ test('Outbound reply segment restores platform messageId into h.quote and skips 
   assert.equal(calls[1].options?.session, latestSession)
 })
 
+test('Overflow can resolve the original sender and group of a quoted QQ broadcast', async () => {
+  resetFallbackIdMaps()
+  const platformId = 'ROBOT1.0_BROADCAST'
+  const bot: any = {
+    platform: 'qq',
+    selfId: '102030405',
+    async sendMessage() { return [platformId] },
+    messageReferences: {
+      get: (channelId: string, id: string) => channelId === group && id === platformId ? 'REFIDX_123' : undefined,
+    },
+  }
+  const ctx = createMockContext([bot])
+  const config = { selfId: '123456789', messageIdMapper: new MessageIdMapper() }
+  const client = { authorized: true, selfId: config.selfId }
+  const handlers = createMessageHandlers(ctx, config)
+  const login = await createUserHandlers(ctx, config).get_login_info({}, client)
+  const group = 'GROUP_BROADCAST'
+  const groupId = await encodeChannelId(group, ctx)
+  const sent = await handlers.send_group_msg({ group_id: groupId, message: 'Steam broadcast' }, client)
+  const session: any = {
+    type: 'message', platform: bot.platform, selfId: bot.selfId, isDirect: false,
+    channelId: group, guildId: group, userId: 'MEMBER', messageId: 'ROBOT1.0_COMMENT',
+    quote: { id: platformId }, elements: [h.at(bot.selfId), h.text(' 备注 Alex')],
+  }
+  const event = await sessionToOneBotEvent(session, ctx, config.selfId, config)
+  assert.deepEqual(event.message[0], { type: 'reply', data: { id: sent.message_id } })
+  const params = { message_id: event.message[0].data.id }
+  const original = await handlers.get_msg(params, client)
+  assert.equal(original.group_id, groupId)
+  assert.equal(original.sender.user_id, login.user_id)
+  assert.equal(original.sender.user_id, event.self_id)
+  assert.notEqual(original.sender.user_id, event.sender.user_id)
+
+  // Simulate a reply after the adapter has forgotten the official ID.
+  delete bot.messageReferences
+  const delayed = await sessionToOneBotEvent({
+    ...session, messageId: 'ROBOT1.0_DELAYED', quote: { id: 'REFIDX_123' },
+  }, ctx, config.selfId, config)
+  assert.equal(delayed.message[0].data.id, sent.message_id)
+  const inline = await sessionToOneBotEvent({
+    ...session, messageId: 'ROBOT1.0_INLINE', quote: undefined,
+    elements: [h.quote('REFIDX_123'), h.text('查看订阅')],
+  }, ctx, config.selfId, config)
+  assert.equal(inline.message[0].data.id, sent.message_id)
+
+  // A quote in a different context must not reassign the original group.
+  await sessionToOneBotEvent({
+    ...session, channelId: 'OTHER', guildId: 'OTHER', messageId: 'ROBOT1.0_OTHER',
+  }, ctx, config.selfId, config)
+  assert.equal((await handlers.get_msg(params, client)).group_id, groupId)
+
+  // Adapters with getMessage expose their platform account, which can differ from self_id.
+  bot.getMessage = async () => ({ id: platformId, user: { id: bot.selfId }, content: 'Steam broadcast' })
+  assert.equal((await handlers.get_msg(params, client)).sender.user_id, login.user_id)
+})
+
 test('get_msg and delete_msg restore platform message_id + channelId and gracefully fallback without bot.getMessage', async () => {
   resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
@@ -1008,4 +1064,3 @@ test('QQ markdown layout falls back cleanly to msg_type:7 on failure or standard
   assert.equal(origSent.length, 1)
   assert.deepEqual(origSent[0].map(e => e.type), ['text', 'img'])
 })
-

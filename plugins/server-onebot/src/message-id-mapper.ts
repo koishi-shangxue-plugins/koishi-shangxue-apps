@@ -34,6 +34,7 @@ export interface MessageIdEntry {
   platformId: string
   numericId: number
   meta?: MessageIdMetadata
+  qqReferenceKey?: string
 }
 
 export interface MessageIdMapperOptions {
@@ -76,6 +77,7 @@ export class MessageIdMapper {
   private nextId: number
   private platformToEntry = new Map<string, MessageIdEntry>()
   private numericToEntry = new Map<number, MessageIdEntry>()
+  private qqReferences = new Map<string, MessageIdEntry>()
   private ephemeralSeq = 0
 
   constructor(options: MessageIdMapperOptions = {}) {
@@ -132,6 +134,7 @@ export class MessageIdMapper {
     // Ensure target numeric slot is not pointing to a stale entry
     const previousAtSlot = this.numericToEntry.get(numericId)
     if (previousAtSlot) {
+      this.forgetQQReference(previousAtSlot)
       this.platformToEntry.delete(previousAtSlot.platformId)
       this.numericToEntry.delete(numericId)
     }
@@ -224,7 +227,28 @@ export class MessageIdMapper {
     return this.numericToEntry.has(numericId)
   }
 
+  // adapter-qq can return only REFIDX_... after its short-lived reference cache expires.
+  // Keep the alias for exactly as long as the original OneBot message survives.
+  rememberQQReference(numericId: number, selfId: string, channelId: string, referenceId: string): void {
+    const entry = this.numericToEntry.get(numericId)
+    if (!entry || !selfId || !channelId || !referenceId?.startsWith('REFIDX_')) return
+    this.forgetQQReference(entry)
+    entry.qqReferenceKey = JSON.stringify([selfId, channelId, referenceId])
+    this.qqReferences.set(entry.qqReferenceKey, entry)
+  }
+
+  resolveQQReference(selfId: string, channelId: string, id: string): string {
+    if (!id.startsWith('REFIDX_')) return id
+    return this.qqReferences.get(JSON.stringify([selfId, channelId, id]))?.platformId ?? id
+  }
+
+  private forgetQQReference(entry: MessageIdEntry): void {
+    const key = entry.qqReferenceKey
+    if (key && this.qqReferences.get(key) === entry) this.qqReferences.delete(key)
+  }
+
   clear(): void {
+    this.qqReferences.clear()
     this.platformToEntry.clear()
     this.numericToEntry.clear()
     this.nextId = INT32_MIN_POSITIVE
@@ -283,6 +307,7 @@ export class MessageIdMapper {
     const entry = this.platformToEntry.get(oldestKey)
     this.platformToEntry.delete(oldestKey)
     if (entry) {
+      this.forgetQQReference(entry)
       this.numericToEntry.delete(entry.numericId)
     }
     return entry

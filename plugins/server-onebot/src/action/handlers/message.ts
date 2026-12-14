@@ -5,6 +5,7 @@ import {
   decodeChannelId,
   encodeStringId,
   encodeChannelId,
+  normalizeSelfId,
   extractExplicitReplyId,
   oneBotSegmentsToRawMessage,
   sendWithSession,
@@ -76,6 +77,7 @@ async function sendMessage(
     throw new Error('Invalid parameters: must specify message_type or provide user_id/group_id')
   }
 
+  let qqReference: [string, string, string] | undefined
   const result = await sendWithSession(
     ctx,
     targetChannelId,
@@ -85,6 +87,7 @@ async function sendMessage(
     clientState.selfId,
     {
       autoPassiveReply,
+      onQQReference: (...args) => { qqReference = args },
       passiveReplyCache,
       hasExplicitReply: Boolean(explicitReplyMessageId),
       explicitReplyMessageId,
@@ -107,6 +110,18 @@ async function sendMessage(
     isDirect: isPrivate,
     platform: cachedEntry?.platform,
     selfId: cachedEntry?.selfId || clientState.selfId,
+    // Overflow expects the OneBot login ID, which can differ from the adapter's account.
+    sender: {
+      user_id: normalizeSelfId(config?.selfId || clientState.selfId || cachedEntry?.selfId),
+      nickname: config?.selfname || 'Bot of Koishi',
+      card: '',
+      sex: 'unknown',
+      age: 0,
+      area: '',
+      level: '0',
+      role: 'member',
+      title: '',
+    },
     timestamp: Math.floor(Date.now() / 1000),
     messageType: isPrivate ? 'private' : 'group',
     rawMessage: rawMessageText,
@@ -114,6 +129,8 @@ async function sendMessage(
       ? params.message
       : [{ type: 'text', data: { text: rawMessageText } }],
   })
+
+  if (qqReference) mapper.rememberQQReference(numericMessageId, ...qqReference)
 
   logInfo(
     '[onebot:msg-id] Outbound sendMessage result rawId=%s -> int32 message_id=%d',
@@ -244,7 +261,8 @@ export function createMessageHandlers(
           const message = await bot.getMessage(channelId, platformMessageId)
           if (message) {
             const mappedMsgId = mapper.toNumeric(message.id || platformMessageId, entry?.meta)
-            const encodedUserId = await encodeStringId(message.user?.id || entry?.meta?.userId || '', ctx)
+            const encodedUserId = entry?.meta?.sender?.user_id
+              ?? await encodeStringId(message.user?.id || entry?.meta?.userId || '', ctx)
             const isPrivate = message.channel?.type === 1 || Boolean(entry?.meta?.isDirect)
             const segments = Array.isArray(message.elements) && message.elements.length > 0
               ? await elementsToOneBotMessage(message.elements, ctx, bot.platform, {
