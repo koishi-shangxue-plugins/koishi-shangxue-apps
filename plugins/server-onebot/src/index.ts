@@ -57,6 +57,7 @@ export interface Config {
   autoPassiveReply?: boolean
   passiveReplyTtl?: number
   qqTextImageLayout?: QQTextImageLayout
+  qqIdQueries?: boolean
   statuscommand: boolean
   loggerinfo: boolean
 }
@@ -112,6 +113,7 @@ export const Config: Schema<Config> = Schema.intersect([
       Schema.const('media' as const).description('单气泡富媒体 msg_type: 7（统一先图后文，兼容所有 QQ 官方适配器）'),
       Schema.const('original' as const).description('保持原始元素顺序（不做 Markdown 转换与重排）'),
     ]).default('markdown').description('QQ 官方平台图文混排策略<br>仅对 `qq` 平台同时包含文字与图片的消息生效。`markdown` 模式下：插件为「图在上、文在下」时直接走 `msg_type: 7` 单气泡；插件为「文在上、图在下」或混合顺序时自动通过 `adapter-qq-crack` 的原生 Markdown 单气泡按原顺序发送，无权限或发送失败时自动回落到单气泡富媒体模式。'),
+    qqIdQueries: Schema.boolean().default(true).description('允许 QQ 群主和管理员使用 `@机器人 群号` 和 `@机器人 @成员 查询`。查询结果在群内可见。'),
     statuscommand: Schema.boolean().default(false).description("注册状态指令"),
     loggerinfo: Schema.boolean().default(false).description("日志调试模式 `提issue时请开启此项，并付上完整日志`").experimental(),
   })

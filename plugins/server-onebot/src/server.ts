@@ -21,6 +21,7 @@ import { WebSocketClient } from './network/websocket-client'
 import { Context, Service, Session } from 'koishi'
 import { Config } from './index'
 import { ActionRouter } from './action'
+import { handleQQIdQuery } from './qq-id-query'
 
 export class OneBotService extends Service implements OneBotActionDispatcher {
   private wsServer?: WebSocketServer
@@ -165,6 +166,10 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   private setupEventListeners() {
     this.ctx.middleware(async (session, next) => {
+      if (this.serverConfig.qqIdQueries !== false) {
+        const reply = await handleQQIdQuery(session, this.ctx, this.entityCache)
+        if (reply) return reply
+      }
       void this.handleSessionEvent(session)
       return next()
     })
