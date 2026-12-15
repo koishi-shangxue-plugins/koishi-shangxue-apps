@@ -94,31 +94,31 @@ export interface OneBotMessage {
 export type QQTextImageLayout = 'markdown' | 'media' | 'original'
 
 export interface OneBotHandlerConfig {
+  overflowMode?: boolean
   selfId: string
   selfname?: string
   groupname?: string
   appName?: string
   autoPassiveReply?: boolean
-  passiveReplyTtl?: number
   qqTextImageLayout?: QQTextImageLayout
-  messageIdMapper?: import('./message-id-mapper').MessageIdMapper
-  passiveReplyCache?: import('./passive-reply-cache').PassiveReplyCache
-  entityCache?: import('./passive-reply-cache').EntityCache
+  messageIdMapper?: import('./overflow/message-id-mapper').MessageIdMapper
+  passiveReplyCache?: import('./overflow/passive-reply-cache').PassiveReplyCache
+  entityCache?: import('./overflow/passive-reply-cache').EntityCache
 }
 
 export interface OneBotMessageEvent extends OneBotEvent {
   type: 'message'
-  message_id: number | string
-  user_id: number | string
+  message_id: string
+  user_id: string
   message: OneBotMessage[]
   alt_message: string
   sender: {
-    user_id: number | string
+    user_id: string
     nickname: string
     card?: string
     role?: 'owner' | 'admin' | 'member'
   }
-  group_id?: number | string
+  group_id?: string
 }
 
 
@@ -251,6 +251,6 @@ export interface ElementToSegmentMap {
   audio: { file: string, url?: string }
   video: { file: string, url?: string }
   face: { id: string }
-  reply: { id: number | string }
+  reply: { id: string }
   [key: string]: Record<string, any>
 }

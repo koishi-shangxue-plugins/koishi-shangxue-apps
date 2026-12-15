@@ -1,6 +1,6 @@
 import { h, type Context, type Session } from 'koishi'
 import type { EntityCache } from './passive-reply-cache'
-import { encodeChannelId } from './utils'
+import { encodeChannelId } from './ids'
 
 interface QQMention {
   id?: string
@@ -36,7 +36,7 @@ function displayName(...names: string[]) {
 export async function handleQQIdQuery(session: Session, ctx: Context, cache: EntityCache) {
   if (session.platform !== 'qq' || session.isDirect || !session.guildId) return
   // Koishi's stripped.content removes consecutive mentions, including the target.
-  const parts = session.elements?.filter(el => el.type !== 'text' || el.attrs.content.trim())
+  const parts = session.elements?.filter(el => el.type !== 'text' || el.attrs.content?.trim())
   if (!parts?.length || parts[0].type !== 'at') return
 
   const message: QQGroupMessage = session.event._data?.d

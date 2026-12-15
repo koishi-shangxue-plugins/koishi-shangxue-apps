@@ -1,19 +1,26 @@
 import { ActionHandler, ClientState, OneBotHandlerConfig, VersionInfo, StatusInfo } from '../../types'
-import { logInfo, loggerError, loggerInfo } from '../../index'
+import { logInfo, loggerError, loggerInfo } from '../../../src/index'
 import { BotFinder } from '../../bot-finder'
 import { Context, Universal } from 'koishi'
 
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import { getRecentSessions, sessionToOneBotEvent, encodeChannelId, encodeStringId, toSafeNumericId } from '../../utils'
-import { defaultMessageIdMapper } from '../../message-id-mapper'
-import { defaultPassiveReplyCache } from '../../passive-reply-cache'
+import * as standard from '../../utils'
+import * as overflowIds from '../../overflow/ids'
+import { sessionToOneBotEvent as toOverflowEvent } from '../../overflow/messages'
+import { defaultPassiveReplyCache } from '../../overflow/passive-reply-cache'
 
 export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig, botFinder?: BotFinder): Record<string, ActionHandler> {
 
-  const finder = botFinder || new BotFinder(ctx)
-  const messageIdMapper = config?.messageIdMapper ?? defaultMessageIdMapper
-  const passiveReplyCache = config?.passiveReplyCache ?? defaultPassiveReplyCache
+  const overflow = config?.overflowMode === true
+  const finder = botFinder || new BotFinder(ctx, overflow)
+  const { encodeChannelId, encodeStringId } = overflow ? overflowIds : standard
+  const getRecentSessions = () => overflow
+    ? (config.passiveReplyCache ?? defaultPassiveReplyCache).getRecentSessions()
+    : standard.getRecentSessions()
+  const convertSession = (session: any) => overflow
+    ? toOverflowEvent(session, ctx, config.selfId, config)
+    : standard.sessionToOneBotEvent(session, ctx, config?.selfId)
 
 
   let packageInfo: { name?: string; version?: string } = {}
@@ -39,12 +46,10 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
 
 
     get_status: async (params: {}, clientState: ClientState) => {
-      let bot: any = null
-      try {
-        bot = await finder.findBot(params, clientState)
-      } catch {
-        bot = ctx.bots[0] || null
-      }
+      const bot = await finder.findBot(params, clientState).catch(error => {
+        if (!overflow) throw error
+        return ctx.bots[0] || null
+      })
 
       return {
         online: bot ? bot.status === Universal.Status.ONLINE : false,
@@ -209,6 +214,12 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
     mark_msg_as_read: async (params: {
       message_id: string | number
     }, clientState: ClientState) => {
+      if (overflow) return {}
+      const bot = await finder.findBot(params, clientState)
+      if (!bot) {
+        throw new Error('Bot not found')
+      }
+
       return {}
     },
 
@@ -378,17 +389,20 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
       message_seq?: number
       group_id: string | number
     }, clientState: ClientState) => {
-      const recentSessions = getRecentSessions(passiveReplyCache)
+      const recentSessions = getRecentSessions()
       const messages = []
 
 
       let targetEncodedGroupId = null
       try {
-        const directNumeric = toSafeNumericId(params.group_id, -1)
-        if (directNumeric > 0) {
-          targetEncodedGroupId = directNumeric
+
+        if (overflow && overflowIds.toSafeNumericId(params.group_id) > 0) {
+          targetEncodedGroupId = Number(params.group_id)
+        } else if (typeof params.group_id === 'number') {
+          targetEncodedGroupId = params.group_id
         } else {
-          targetEncodedGroupId = await encodeChannelId(String(params.group_id ?? ''), ctx)
+
+          targetEncodedGroupId = await encodeChannelId(params.group_id.toString(), ctx)
         }
       } catch (error) {
         loggerError('Error encoding group_id:', error)
@@ -406,9 +420,7 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
 
 
             if (encodedGroupId && targetEncodedGroupId && encodedGroupId === targetEncodedGroupId) {
-              const oneBotEvent = await sessionToOneBotEvent(session, ctx, config?.selfId, {
-                messageIdMapper,
-              })
+              const oneBotEvent = await convertSession(session)
               if (oneBotEvent) {
 
                 if (oneBotEvent.message_type === 'group') {
@@ -439,17 +451,20 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
       user_id: string | number
       message_seq?: number
     }, clientState: ClientState) => {
-      const recentSessions = getRecentSessions(passiveReplyCache)
+      const recentSessions = getRecentSessions()
       const messages = []
 
 
       let targetEncodedUserId = null
       try {
-        const directNumeric = toSafeNumericId(params.user_id, -1)
-        if (directNumeric > 0) {
-          targetEncodedUserId = directNumeric
+
+        if (overflow && overflowIds.toSafeNumericId(params.user_id) > 0) {
+          targetEncodedUserId = Number(params.user_id)
+        } else if (typeof params.user_id === 'number') {
+          targetEncodedUserId = params.user_id
         } else {
-          targetEncodedUserId = await encodeStringId(String(params.user_id ?? ''), ctx)
+
+          targetEncodedUserId = await encodeStringId(params.user_id.toString(), ctx)
         }
       } catch (error) {
         loggerError('Error encoding user_id:', error)
@@ -466,9 +481,7 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
 
 
             if (encodedUserId && targetEncodedUserId && encodedUserId === targetEncodedUserId) {
-              const oneBotEvent = await sessionToOneBotEvent(session, ctx, config?.selfId, {
-                messageIdMapper,
-              })
+              const oneBotEvent = await convertSession(session)
               if (oneBotEvent) {
 
                 if (oneBotEvent.message_type === 'private') {

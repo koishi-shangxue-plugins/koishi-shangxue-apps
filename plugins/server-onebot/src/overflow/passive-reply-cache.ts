@@ -1,4 +1,4 @@
-import { logInfo } from './index'
+import { logInfo } from '../index'
 
 export const DEFAULT_PASSIVE_REPLY_TTL_SECONDS = 290
 export const DEFAULT_PASSIVE_REPLY_TTL_MS = DEFAULT_PASSIVE_REPLY_TTL_SECONDS * 1000

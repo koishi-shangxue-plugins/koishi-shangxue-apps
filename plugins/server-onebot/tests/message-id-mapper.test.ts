@@ -6,7 +6,7 @@ import {
   MessageIdMapper,
   isCanonicalPositiveInt32String,
   isPositiveInt32,
-} from '../src/message-id-mapper'
+} from '../src/overflow/message-id-mapper'
 
 test('MessageIdMapper maps QQ ROBOT1.0_ string IDs to strictly positive int32 numbers and round-trips', () => {
   const mapper = new MessageIdMapper()

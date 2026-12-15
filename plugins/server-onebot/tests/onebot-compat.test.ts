@@ -5,27 +5,17 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { h } from 'koishi'
-import { MessageIdMapper, isPositiveInt32 } from '../src/message-id-mapper'
-import { EntityCache, PassiveReplyCache } from '../src/passive-reply-cache'
+import { MessageIdMapper, isPositiveInt32 } from '../src/overflow/message-id-mapper'
+import { EntityCache, PassiveReplyCache } from '../src/overflow/passive-reply-cache'
+import { decodeChannelId, decodeStringId, encodeChannelId, encodeStringId, resetFallbackIdMaps } from '../src/overflow/ids'
+import { oneBotMessageToElements, parseCQCode, sessionToOneBotEvent } from '../src/overflow/messages'
 import {
-  buildQQMarkdownTextImageElements,
-  decodeChannelId,
-  decodeStringId,
-  encodeChannelId,
-  encodeStringId,
-  escapeQQMarkdown,
-  normalizeMediaUrl,
-  normalizeQQMediaTextElements,
-  oneBotMessageToElements,
-  parseCQCode,
-  resetFallbackIdMaps,
-  sessionToOneBotEvent,
-  shouldUseQQMarkdownLayout,
-  supportsQQMarkdownImageAdapter,
-} from '../src/utils'
-import { createMessageHandlers } from '../src/action/handlers/message'
-import { createGroupHandlers } from '../src/action/handlers/group'
-import { createUserHandlers } from '../src/action/handlers/user'
+  buildQQMarkdownTextImageElements, escapeQQMarkdown, normalizeMediaUrl, normalizeQQMediaTextElements,
+  shouldUseQQMarkdownLayout, supportsQQMarkdownImageAdapter,
+} from '../src/overflow/media'
+import { createMessageHandlers } from '../src/overflow/handlers/message'
+import { createGroupHandlers } from '../src/overflow/handlers/group'
+import { createUserHandlers } from '../src/overflow/handlers/user'
 import { createSystemHandlers } from '../src/action/handlers/system'
 
 function createMockContext(bots: any[] = []) {
@@ -387,6 +377,54 @@ test('Outbound reply segment restores platform messageId into h.quote and skips 
   assert.equal(calls[1].options?.session, latestSession)
 })
 
+test('a reply cannot redirect a message across groups, private users or conversation types', async () => {
+  const sent: string[] = []
+  const bot = {
+    platform: 'qq', selfId: '123456',
+    async sendMessage(channelId: string) { sent.push(channelId); return ['sent'] },
+    async sendPrivateMessage(userId: string) { sent.push(userId); return ['sent'] },
+  }
+  const ctx = createMockContext([bot])
+  const messageIdMapper = new MessageIdMapper()
+  const passiveReplyCache = new PassiveReplyCache()
+  const config = { selfId: bot.selfId, messageIdMapper, passiveReplyCache }
+  const handlers = createMessageHandlers(ctx, config)
+  const client = { authorized: true, selfId: bot.selfId }
+  const first = await encodeChannelId('GROUP_A', ctx)
+  const second = await encodeChannelId('GROUP_B', ctx)
+  const member = await encodeStringId('USER_A', ctx)
+  const other = await encodeStringId('USER_B', ctx)
+  const group = {
+    type: 'message', platform: bot.platform, selfId: bot.selfId, bot,
+    channelId: 'GROUP_A', guildId: 'GROUP_A', userId: 'USER_A', isDirect: false, messageId: 'GROUP_MSG',
+  }
+  const dm = { ...group, isDirect: true, channelId: 'private:USER_A', guildId: undefined, messageId: 'DM_MSG' }
+  passiveReplyCache.record(group)
+  passiveReplyCache.record(dm)
+  const groupId = messageIdMapper.toNumeric(group.messageId)
+  const dmId = messageIdMapper.toNumeric(dm.messageId)
+  const quote = (id: number) => [{ type: 'reply', data: { id } }, { type: 'text', data: { text: 'test' } }]
+  for (const params of [
+    { group_id: second, message: quote(groupId) },
+    { group_id: first, message: quote(dmId) },
+    { user_id: member, message: quote(groupId) },
+    { user_id: other, message: quote(dmId) },
+    { group_id: second, message: '[CQ:reply,id=' + groupId + ']test' },
+  ]) {
+    await assert.rejects(handlers.send_msg(params, client), /different conversation/)
+  }
+  assert.deepEqual(sent, [])
+  await handlers.send_group_msg({ group_id: first, message: quote(groupId) }, client)
+  await handlers.send_private_msg({ user_id: member, message: quote(dmId) }, client)
+  assert.deepEqual(sent, ['GROUP_A', 'USER_A'])
+
+  // Metadata outlives the short-lived passive session, including for outbound broadcasts.
+  passiveReplyCache.clear()
+  messageIdMapper.updateMetadata(groupId, { channelId: 'GROUP_A', isDirect: false })
+  await assert.rejects(handlers.send_group_msg({ group_id: second, message: quote(groupId) }, client), /different conversation/)
+  assert.equal(sent.length, 2)
+})
+
 test('Overflow can resolve the original sender and group of a quoted QQ broadcast', async () => {
   resetFallbackIdMaps()
   const platformId = 'ROBOT1.0_BROADCAST'
@@ -532,6 +570,7 @@ test('Query APIs degrade gracefully on adapter-qq with numeric IDs and non-null 
 
   const config = {
     selfId: '123456789',
+    overflowMode: true,
     selfname: 'FallbackBot',
     groupname: 'DefaultGroup',
     entityCache,

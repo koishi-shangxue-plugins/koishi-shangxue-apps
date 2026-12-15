@@ -6,7 +6,6 @@ import {
   OneBotRequestContext,
 } from '../types'
 import { logInfo, loggerError, loggerInfo } from '../index'
-import { createLifecycleEvent } from '../utils'
 import { Context } from 'koishi'
 import { WebSocket } from 'ws'
 
@@ -267,7 +266,13 @@ export class WebSocketClient {
   }
 
   private sendLifecycleEvent(subType: 'connect' | 'enable' | 'disable') {
-    this.send(createLifecycleEvent(this.config.selfId, 'koishi', subType))
+    this.send({
+      time: Math.floor(Date.now() / 1000),
+      self_id: Number(this.config.selfId) || this.config.selfId,
+      post_type: 'meta_event',
+      meta_event_type: 'lifecycle',
+      sub_type: subType,
+    })
   }
 
   private getRequestKey(request: OneBotActionRequest) {

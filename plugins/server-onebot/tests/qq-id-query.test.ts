@@ -1,8 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { h } from 'koishi'
-import { EntityCache } from '../src/passive-reply-cache'
-import { handleQQIdQuery } from '../src/qq-id-query'
+import { EntityCache } from '../src/overflow/passive-reply-cache'
+import { handleQQIdQuery } from '../src/overflow/qq-id-query'
 
 function groupSession(...elements: h[]) {
   return {

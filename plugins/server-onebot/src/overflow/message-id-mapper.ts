@@ -1,4 +1,4 @@
-import { logInfo } from './index'
+import { logInfo } from '../index'
 
 export const INT32_MIN_POSITIVE = 1
 export const INT32_MAX = 0x7fffffff // 2147483647

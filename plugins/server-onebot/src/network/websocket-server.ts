@@ -13,6 +13,7 @@ import { WebSocket } from 'ws'
 const kClient = Symbol('client')
 
 type ServerConfig = {
+  overflowMode?: boolean
   path: string
   token?: string
   selfId?: string
@@ -64,7 +65,7 @@ export class WebSocketServer {
       const clientInfo = this.getClientInfo(socket)
       loggerInfo('OneBot WebSocket client connected: %s (selfId: %s)', clientInfo, selfId)
 
-      if (socket.readyState === WebSocket.OPEN) {
+      if (this.config.overflowMode && socket.readyState === WebSocket.OPEN) {
         try {
           socket.send(JSON.stringify(createLifecycleEvent(selfId, 'koishi', 'connect')))
         } catch (error) {

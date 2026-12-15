@@ -54,6 +54,7 @@ export interface Config {
     enabled: boolean
     interval: number
   }
+  overflowMode?: boolean
   autoPassiveReply?: boolean
   passiveReplyTtl?: number
   qqTextImageLayout?: QQTextImageLayout
@@ -102,18 +103,28 @@ export const Config: Schema<Config> = Schema.intersect([
   ]),
 
   Schema.object({
+    overflowMode: Schema.boolean().default(false).description('启用 Overflow 适配。会为本实例所有平台映射数字消息 ID、解析 CQ 码，并调整查询和群管理行为。'),
+  }).description('Overflow 兼容设置'),
+  Schema.union([
+    Schema.object({
+      overflowMode: Schema.const(true).required(),
+      autoPassiveReply: Schema.boolean().default(true).description('未显式引用时，使用当前会话最近的消息回复。'),
+      passiveReplyTtl: Schema.number().min(1).max(300).default(290).description('回复上下文有效期（秒）。'),
+      qqTextImageLayout: Schema.union([
+        Schema.const('markdown' as const).description('优先保留图文顺序，Markdown 不可用时回落到富媒体'),
+        Schema.const('media' as const).description('富媒体，单图优先放在文字前'),
+        Schema.const('original' as const).description('保持原始元素顺序，不转换排版'),
+      ]).default('markdown').description('QQ 官方机器人图文排版'),
+      qqIdQueries: Schema.boolean().default(false).description('允许 QQ 群主和管理员使用「@机器人 群号」和「@机器人 @成员 查询」。这些指令不转发给后端，OpenID 在群内公开可见。'),
+    }),
+    Schema.object({ overflowMode: Schema.const(false) }),
+  ]),
+
+  Schema.object({
     heartbeat: Schema.object({
       enabled: Schema.boolean().default(true).description('启用心跳'),
       interval: Schema.number().default(5000).description('心跳间隔 (毫秒)'),
     }).description('心跳设置'),
-    autoPassiveReply: Schema.boolean().default(true).description('自动注入 QQ 官方机器人被动回复上下文（`msg_id`）<br>针对 `qq` / `qqguild` 平台，在发消息未显式携带 `reply` 段时自动附带最近一条未过期的入站消息上下文。'),
-    passiveReplyTtl: Schema.number().min(1).max(300).default(290).description('被动回复上下文缓存有效期（秒）<br>建议略小于 QQ 官方 5 分钟（300 秒）窗口，默认 290 秒。'),
-    qqTextImageLayout: Schema.union([
-      Schema.const('markdown' as const).description('按插件原始顺序排版（图在前走富媒体，文在前走原生 Markdown，失败自动回落）'),
-      Schema.const('media' as const).description('单气泡富媒体 msg_type: 7（统一先图后文，兼容所有 QQ 官方适配器）'),
-      Schema.const('original' as const).description('保持原始元素顺序（不做 Markdown 转换与重排）'),
-    ]).default('markdown').description('QQ 官方平台图文混排策略<br>仅对 `qq` 平台同时包含文字与图片的消息生效。`markdown` 模式下：插件为「图在上、文在下」时直接走 `msg_type: 7` 单气泡；插件为「文在上、图在下」或混合顺序时自动通过 `adapter-qq-crack` 的原生 Markdown 单气泡按原顺序发送，无权限或发送失败时自动回落到单气泡富媒体模式。'),
-    qqIdQueries: Schema.boolean().default(true).description('允许 QQ 群主和管理员使用 `@机器人 群号` 和 `@机器人 @成员 查询`。查询结果在群内可见。'),
     statuscommand: Schema.boolean().default(false).description("注册状态指令"),
     loggerinfo: Schema.boolean().default(false).description("日志调试模式 `提issue时请开启此项，并付上完整日志`").experimental(),
   })
@@ -245,7 +256,5 @@ async function startAutoShutdown(ctx: Context): Promise<void> {
 export * from './types'
 export * from './server'
 export * from './utils'
-export * from './message-id-mapper'
-export * from './passive-reply-cache'
 export * from './action'
 export * from './network'

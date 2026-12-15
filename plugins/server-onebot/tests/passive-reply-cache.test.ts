@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   DEFAULT_PASSIVE_REPLY_TTL_MS,
   PassiveReplyCache,
-} from '../src/passive-reply-cache'
+} from '../src/overflow/passive-reply-cache'
 
 test('PassiveReplyCache caches latest group and private sessions and indexes by messageId', () => {
   const cache = new PassiveReplyCache({ ttlMs: 290_000 })
