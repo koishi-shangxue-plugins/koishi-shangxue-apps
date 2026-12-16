@@ -91,6 +91,21 @@ export interface OneBotMessage {
   data: Record<string, any>
 }
 
+export type QQTextImageLayout = 'markdown' | 'media' | 'original'
+
+export interface OneBotHandlerConfig {
+  overflowMode?: boolean
+  selfId: string
+  selfname?: string
+  groupname?: string
+  appName?: string
+  autoPassiveReply?: boolean
+  qqTextImageLayout?: QQTextImageLayout
+  messageIdMapper?: import('./overflow/message-id-mapper').MessageIdMapper
+  passiveReplyCache?: import('./overflow/passive-reply-cache').PassiveReplyCache
+  entityCache?: import('./overflow/passive-reply-cache').EntityCache
+}
+
 export interface OneBotMessageEvent extends OneBotEvent {
   type: 'message'
   message_id: string
@@ -158,6 +173,7 @@ export interface CQCode {
 
 
 export interface UserInfo {
+  group_id?: string | number
   user_id: string | number
   nickname: string
   sex?: 'male' | 'female' | 'unknown'
@@ -167,6 +183,11 @@ export interface UserInfo {
   level?: string
   role?: 'owner' | 'admin' | 'member'
   title?: string
+  join_time?: number
+  last_sent_time?: number
+  unfriendly?: boolean
+  card_changeable?: boolean
+  shut_up_timestamp?: number
 }
 
 

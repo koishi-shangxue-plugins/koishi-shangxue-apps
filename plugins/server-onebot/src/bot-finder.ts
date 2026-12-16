@@ -1,6 +1,7 @@
 import { Context, Bot, Session } from 'koishi'
 import { logInfo, loggerError, loggerInfo } from './index'
-import { decodeStringId, decodeChannelId } from './utils'
+import * as standardIds from './utils'
+import * as overflowIds from './overflow/ids'
 
 
 declare module 'koishi' {
@@ -43,7 +44,7 @@ export class BotFinder {
   private recordingDebounce: Map<string, NodeJS.Timeout> = new Map()
   private bindingUpdateLocks: Set<string> = new Set()
 
-  constructor(private ctx: Context) {
+  constructor(private ctx: Context, private overflowMode = false) {
     this.initializeDatabase()
     this.setupEventListeners()
 
@@ -358,12 +359,20 @@ export class BotFinder {
 
 
 
-      const channels = await this.ctx.database.get('channel', {
+      let channels = await this.ctx.database.get('channel', {
         guildId: channelId
       })
 
+      if (channels.length === 0 && this.overflowMode) {
+        channels = await this.ctx.database.get('channel', {
+          id: channelId
+        })
+      }
+
       if (channels.length === 0) {
-        throw new Error(`No channel found for channelId: ${channelId}`)
+        if (!this.overflowMode) throw new Error(`No channel found for channelId: ${channelId}`)
+        logInfo('No channel found for channelId: %s', channelId)
+        return null
       }
 
 
@@ -443,6 +452,7 @@ export class BotFinder {
       }
     }
 
+    const { decodeStringId, decodeChannelId } = this.overflowMode ? overflowIds : standardIds
     if (params.group_id) {
 
       const originalGroupId = await decodeChannelId(params.group_id, this.ctx)
@@ -455,12 +465,28 @@ export class BotFinder {
 
 
     if (params.user_id) {
-
       const originalUserId = await decodeStringId(params.user_id, this.ctx)
       logInfo('Decoded user_id %s to %s', params.user_id, originalUserId)
-      const bot = await this.findBotByUserId(originalUserId)
-      if (bot) {
-        return bot
+      if (!this.overflowMode) {
+        const bot = await this.findBotByUserId(originalUserId)
+        if (bot) return bot
+      } else if (originalUserId) {
+        try {
+          const bot = await this.findBotByUserId(originalUserId)
+          if (bot) {
+            return bot
+          }
+        } catch (error) {
+          logInfo('findBotByUserId fallback for %s: %s', originalUserId, error instanceof Error ? error.message : String(error))
+        }
+
+        const privateChannelId = await this.getchannelprivateId(originalUserId)
+        if (privateChannelId) {
+          const bot = await this.findBotByChannelId(privateChannelId)
+          if (bot) {
+            return bot
+          }
+        }
       }
     }
 

@@ -6,6 +6,7 @@ import {
   OneBotActionError,
   OneBotActionRequest,
   OneBotActionResponse,
+  OneBotHandlerConfig,
   OneBotRequestContext,
   RegisterActionOptions,
 } from '../types'
@@ -24,7 +25,7 @@ export class ActionRouter implements OneBotActionDispatcher {
 
   constructor(
     private ctx: Context,
-    private config?: { selfId: string, selfname?: string, groupname?: string, appName?: string },
+    private config?: OneBotHandlerConfig,
   ) {
     this.setupHandlers()
   }

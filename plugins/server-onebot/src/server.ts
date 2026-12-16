@@ -9,12 +9,20 @@ import {
   RegisterActionOptions,
 } from './types'
 import { sessionToOneBotEvent, createHeartbeatEvent, createLifecycleEvent, storeRecentSession } from './utils'
+import { sessionToOneBotEvent as toOverflowEvent } from './overflow/messages'
+import { MessageIdMapper } from './overflow/message-id-mapper'
+import {
+  DEFAULT_PASSIVE_REPLY_TTL_SECONDS,
+  EntityCache,
+  PassiveReplyCache,
+} from './overflow/passive-reply-cache'
 import { logInfo, loggerError } from './index'
 import { WebSocketServer } from './network/websocket-server'
 import { WebSocketClient } from './network/websocket-client'
 import { Context, Service, Session } from 'koishi'
 import { Config } from './index'
 import { ActionRouter } from './action'
+import { handleQQIdQuery } from './overflow/qq-id-query'
 
 export class OneBotService extends Service implements OneBotActionDispatcher {
   private wsServer?: WebSocketServer
@@ -23,14 +31,31 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
   private isStarted = false
   private isDisposed = false
   private router: ActionRouter
+  private readonly overflow?: {
+    messageIdMapper: MessageIdMapper
+    passiveReplyCache: PassiveReplyCache
+    entityCache: EntityCache
+  }
 
   constructor(ctx: Context, private serverConfig: Config) {
     super(ctx, 'onebot')
+    if (serverConfig.overflowMode === true) {
+      const ttl = serverConfig.passiveReplyTtl ?? DEFAULT_PASSIVE_REPLY_TTL_SECONDS
+      this.overflow = {
+        messageIdMapper: new MessageIdMapper(),
+        passiveReplyCache: new PassiveReplyCache({ ttlMs: ttl * 1000 }),
+        entityCache: new EntityCache(),
+      }
+    }
     this.router = new ActionRouter(ctx, {
       selfId: serverConfig.selfId,
       selfname: serverConfig.selfname,
       groupname: serverConfig.groupname,
       appName: serverConfig.appName,
+      overflowMode: !!this.overflow,
+      autoPassiveReply: serverConfig.autoPassiveReply,
+      qqTextImageLayout: serverConfig.qqTextImageLayout,
+      ...this.overflow,
     })
   }
 
@@ -41,6 +66,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
     if (this.serverConfig.enabledWs) {
       this.wsServer = new WebSocketServer(this.ctx, this, {
+        overflowMode: !!this.overflow,
         path: this.serverConfig.path || '/onebotserver',
         token: this.serverConfig.token,
         selfId: this.serverConfig.selfId,
@@ -134,6 +160,10 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   private setupEventListeners() {
     this.ctx.middleware(async (session, next) => {
+      if (this.overflow && this.serverConfig.qqIdQueries === true) {
+        const reply = await handleQQIdQuery(session, this.ctx, this.overflow.entityCache)
+        if (reply) return reply
+      }
       void this.handleSessionEvent(session)
       return next()
     })
@@ -145,6 +175,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
       'guild-member-added',
       'guild-member-deleted',
     ]
+    if (this.overflow) eventTypes.push('guild-member-removed')
     for (const eventType of eventTypes) {
       this.ctx.on(eventType as keyof import('koishi').Events, (session: Session) => {
         void this.handleSessionEvent(session)
@@ -154,19 +185,38 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
     this.ctx.on('bot-status-updated', (bot) => this.handleBotStatusChange(bot))
   }
 
-  private async handleSessionEvent(session: Session) {
-    storeRecentSession(session)
-    const event = await sessionToOneBotEvent(session, this.ctx, this.serverConfig.selfId)
-    if (!event) {
-      logInfo('Session event could not be converted to OneBot event: %s', session.type)
-      return
+  private async convertSession(session: Session) {
+    if (!this.overflow) {
+      storeRecentSession(session)
+      return sessionToOneBotEvent(session, this.ctx, this.serverConfig.selfId)
     }
-    this.broadcastEvent(event)
+    if (session.type === 'message' || session.type === 'message-created') {
+      this.overflow.passiveReplyCache.record(session)
+    }
+    this.overflow.entityCache.recordSession(session)
+    return toOverflowEvent(session, this.ctx, this.serverConfig.selfId, this.overflow)
+  }
+
+  private async handleSessionEvent(session: Session) {
+    try {
+      const event = await this.convertSession(session)
+      if (!event) {
+        logInfo('Session event could not be converted to OneBot event: %s', session.type)
+        return
+      }
+      this.broadcastEvent(event)
+    } catch (error) {
+      loggerError('Failed to handle session event (%s): %s', session?.type, error instanceof Error ? error.message : String(error))
+      if (error instanceof Error && error.stack) {
+        logInfo('[onebot:session-error-stack] %s', error.stack)
+      }
+    }
   }
 
   private handleBotStatusChange(bot: any) {
     if (bot.platform === 'onebot') return
-    this.broadcastEvent(createLifecycleEvent(bot.selfId, bot.platform, 'connect'))
+    const selfId = this.overflow ? this.serverConfig.selfId : bot.selfId
+    this.broadcastEvent(createLifecycleEvent(selfId, bot.platform, 'connect'))
   }
 
   private broadcastEvent(event: any) {

@@ -1,5 +1,6 @@
 import { Context, Schema } from 'koishi'
 import { OneBotService } from './server'
+import type { QQTextImageLayout } from './types'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -20,11 +21,17 @@ export const inject = {
   optional: ['notifier']
 }
 
-export const usage = readFileSync(resolve(__dirname, './../data/usage.md'), 'utf-8');
+export const usage = (() => {
+  try {
+    return readFileSync(resolve(__dirname, './../data/usage.md'), 'utf-8')
+  } catch {
+    return ''
+  }
+})();
 
-export let loggerError: (message: any, ...args: any[]) => void;
-export let loggerInfo: (message: any, ...args: any[]) => void;
-export let logInfo: (message: any, ...args: any[]) => void;
+export let loggerError: (message: any, ...args: any[]) => void = () => {};
+export let loggerInfo: (message: any, ...args: any[]) => void = () => {};
+export let logInfo: (message: any, ...args: any[]) => void = () => {};
 
 export interface Config {
   selfId: string
@@ -47,6 +54,11 @@ export interface Config {
     enabled: boolean
     interval: number
   }
+  overflowMode?: boolean
+  autoPassiveReply?: boolean
+  passiveReplyTtl?: number
+  qqTextImageLayout?: QQTextImageLayout
+  qqIdQueries?: boolean
   statuscommand: boolean
   loggerinfo: boolean
 }
@@ -88,6 +100,24 @@ export const Config: Schema<Config> = Schema.intersect([
     Schema.object({
       enabledWsReverse: Schema.const(false),
     }).description(''),
+  ]),
+
+  Schema.object({
+    overflowMode: Schema.boolean().default(false).description('启用 Overflow 适配。会为本实例所有平台映射数字消息 ID、解析 CQ 码，并调整查询和群管理行为。'),
+  }).description('Overflow 兼容设置'),
+  Schema.union([
+    Schema.object({
+      overflowMode: Schema.const(true).required(),
+      autoPassiveReply: Schema.boolean().default(true).description('未显式引用时，使用当前会话最近的消息回复。'),
+      passiveReplyTtl: Schema.number().min(1).max(300).default(290).description('回复上下文有效期（秒）。'),
+      qqTextImageLayout: Schema.union([
+        Schema.const('markdown' as const).description('优先保留图文顺序，Markdown 不可用时回落到富媒体'),
+        Schema.const('media' as const).description('富媒体，单图优先放在文字前'),
+        Schema.const('original' as const).description('保持原始元素顺序，不转换排版'),
+      ]).default('markdown').description('QQ 官方机器人图文排版'),
+      qqIdQueries: Schema.boolean().default(false).description('允许 QQ 群主和管理员使用「@机器人 群号」和「@机器人 @成员 查询」。这些指令不转发给后端，OpenID 在群内公开可见。'),
+    }),
+    Schema.object({ overflowMode: Schema.const(false) }),
   ]),
 
   Schema.object({

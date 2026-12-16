@@ -113,6 +113,30 @@ The plugin converts messages between Satori and OneBot formats.
 ]
 ```
 
+## Overflow and official QQ bots
+
+Existing configurations keep the original behavior. Set `overflowMode: true` in the plugin configuration to enable this mode for **all clients and platforms on the instance**. Both WebSocket directions and `ctx.onebot.invoke()` use the same mode.
+
+Only allow trusted clients to connect. Markdown conversion can read local image files and fetch image URLs supplied by the client.
+
+| Setting | Default in Overflow mode | Behavior |
+| --- | --- | --- |
+| `autoPassiveReply` | `true` | Reuse a recent inbound session for replies without an explicit quote. |
+| `passiveReplyTtl` | `290` | Keep reply context for 1–300 seconds. |
+| `qqTextImageLayout` | `markdown` | Preserve order with native Markdown when supported, with a rich media fallback. Use `media` for image-first single images or `original` to leave the elements unchanged. |
+| `qqIdQueries` | `false` | Handle two OpenID queries locally in official QQ groups. |
+
+### Client changes when enabled
+
+- Events and send results use positive 32-bit message IDs. The last 50,000 mappings are held in memory. After a restart or eviction, an old ID may no longer identify the same message. Do not persist mapped IDs for later replies, lookups or deletion.
+- User and group IDs use Koishi bindings where available. Some queries return cached or partial data if an adapter cannot fetch it. Forward WebSocket clients receive a lifecycle event on connection.
+- String messages parse CQ codes. Send `auto_escape: true` or a text segment for literal input. QQ messages retain mentions of other people and remove the bot mention and leading whitespace. A quote known to belong to another conversation fails before delivery.
+- Group moderation resolves mapped IDs. Send `set_group_ban.duration` in seconds. The plugin converts it to milliseconds for Koishi. `set_group_add_request` can approve or reject real requests when the adapter supports it.
+
+### Optional OpenID queries
+
+With both switches enabled, a QQ group owner or admin can send `@机器人 群号` for the group OpenID and mapped group ID, or `@机器人 @成员 查询` for a member's OpenID. Use actual QQ mentions. **Everyone in the group can see the reply.** The plugin handles these commands locally, including permission denials. Leave `qqIdQueries` off if the backend handles the same commands.
+
 ## License
 
 MIT
