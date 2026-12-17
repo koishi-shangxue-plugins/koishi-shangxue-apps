@@ -12,13 +12,18 @@ For cross-instance calls:
 
 OneBot client -> server-onebot on Koishi A -> adapter-satori -> server-satori on Koishi B -> platform adapter
 
-## Optional Overflow mode
+## IDs and replies
 
-Leave `overflowMode` off to keep the original behavior. Turning it on affects every client on this instance. Message IDs become temporary integers, CQ codes in strings are parsed unless `auto_escape` is true, and some queries can return cached data. Group moderation uses mapped IDs and ban durations in seconds. Supported adapters can act on group join requests.
+Each adapter account and channel has its own routing scope. Use the numeric user and group IDs from events or lists. Keep the `onebot_identity` table when moving databases. After an upgrade refresh IDs in backend configurations. Legacy database IDs work when they resolve to one destination.
 
-For official QQ bots, `autoPassiveReply` uses a recent message from the same conversation for up to `passiveReplyTtl` seconds (default 290). Set `qqTextImageLayout` to `markdown`, `media` or `original` to control mixed text and images.
+In both modes, message IDs are temporary positive 32-bit integers. Quotes, lookups, deletions and request flags depend on the last 50,000 cached entries. `autoPassiveReply` reuses a session from the same conversation for up to `passiveReplyTtl` seconds (default 290).
 
-`qqIdQueries` is off by default. Enabling it in Overflow mode handles `@机器人 群号` and `@机器人 @成员 查询` locally. Only QQ group owners and admins can query. **The entire group can see the returned OpenIDs.**
+Enable `overflowMode` for CQ codes in strings and a lifecycle frame on forward WebSocket connection. Set `auto_escape: true` for literal text. Ban durations use seconds.
+
+## Optional settings for all adapters
+
+- `textImageLayout` replaces `qqTextImageLayout`. The default is `original`. Choose `media` for image-first layout or `markdown` for capable encoders. Markdown conversion can read local images and fetch client-supplied URLs.
+- `idQueries` replaces `qqIdQueries` and defaults to off. Group owners and admins can use `@机器人 群号` and `@机器人 @成员 查询` to see raw and mapped IDs. **The entire channel can see the reply.**
 
 ## Notes
 

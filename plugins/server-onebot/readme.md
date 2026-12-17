@@ -90,7 +90,7 @@ The plugin converts messages between Satori and OneBot formats.
 
 [
   { type: 'text', data: { text: 'Hello ' } },
-  { type: 'at', data: { qq: '123456', name: 'user' } },
+  { type: 'at', data: { qq: '279730983062796', name: 'user' } },
   { type: 'image', data: { file: 'https://example.com/image.jpg' } }
 ]
 ```
@@ -113,29 +113,31 @@ The plugin converts messages between Satori and OneBot formats.
 ]
 ```
 
-## Overflow and official QQ bots
+## Numeric IDs and adapter routing
 
-Existing configurations keep the original behavior. Set `overflowMode: true` in the plugin configuration to enable this mode for **all clients and platforms on the instance**. Both WebSocket directions and `ctx.onebot.invoke()` use the same mode.
+Both WebSocket directions and `ctx.onebot.invoke()` share the same mappings. Set `selfId` to a stable numeric login for the bridge. The adapter's account ID can be any string.
 
-Only allow trusted clients to connect. Markdown conversion can read local image files and fetch image URLs supplied by the client.
+- Every user and channel gets a positive JSON-safe integer. The plugin hashes the platform, adapter account, identity kind and exact source ID. Channel identities also include their guild. The `onebot_identity` table stores the reverse mapping and resolves collisions with unique indexes. Back up this table with the Koishi database.
+- Each Satori channel has its own OneBot `group_id`. Two issues in the same repository can receive independent replies. Member and moderation actions use the parent guild. A user's private channel is recorded separately from their user ID.
+- OneBot `message_id` values are positive signed 32-bit integers in both modes. Message IDs, quotes and request flags use a shared 50,000-entry memory cache scoped by adapter account and conversation. Treat them as temporary. Restarting the plugin or evicting an entry ends its lifetime.
+- Use the returned numbers for actions and the decimal string of a mapped user number in the OneBot `at` segment's `qq` field. Unknown destinations, mismatched adapter accounts and cross-conversation quotes fail before delivery.
+- Use seconds for `set_group_ban.duration`. Join and friend approvals use the flag from the corresponding request event. Queries can return cached or partial information when the adapter lacks a method or permission.
 
-| Setting | Default in Overflow mode | Behavior |
+### Upgrading
+
+New events use the new numbers, including for previously bound users and groups. Refresh stored IDs in backend permissions and subscriptions using current events or lists. The plugin accepts legacy `binding.aid` and `bindingchannel.aid` targets when the old records identify one destination. Ambiguous legacy IDs fail. Previous in-memory IDs cannot be recovered from the database.
+
+### Message settings
+
+| Setting | Default | Behavior |
 | --- | --- | --- |
-| `autoPassiveReply` | `true` | Reuse a recent inbound session for replies without an explicit quote. |
-| `passiveReplyTtl` | `290` | Keep reply context for 1–300 seconds. |
-| `qqTextImageLayout` | `markdown` | Preserve order with native Markdown when supported, with a rich media fallback. Use `media` for image-first single images or `original` to leave the elements unchanged. |
-| `qqIdQueries` | `false` | Handle two OpenID queries locally in official QQ groups. |
+| `overflowMode` | `false` | Parse CQ codes in strings and send a lifecycle frame on forward WebSocket connection. Use `auto_escape: true` for literal strings. |
+| `autoPassiveReply` | `true` | Reuse the latest inbound session from the same account and conversation when no explicit quote is present. |
+| `passiveReplyTtl` | `290` | Keep reply context and recent history for 1–300 seconds. |
+| `textImageLayout` | `original` | Preserve element order. Choose `media` to put a single image first, or `markdown` to use a capable encoder with a media fallback. |
+| `idQueries` | `false` | Allow group owners and admins to query original and mapped IDs with `@机器人 群号` or `@机器人 @成员 查询`. Everyone in the channel can see the result. |
 
-### Client changes when enabled
-
-- Events and send results use positive 32-bit message IDs. The last 50,000 mappings are held in memory. After a restart or eviction, an old ID may no longer identify the same message. Do not persist mapped IDs for later replies, lookups or deletion.
-- User and group IDs use Koishi bindings where available. Some queries return cached or partial data if an adapter cannot fetch it. Forward WebSocket clients receive a lifecycle event on connection.
-- String messages parse CQ codes. Send `auto_escape: true` or a text segment for literal input. QQ messages retain mentions of other people and remove the bot mention and leading whitespace. A quote known to belong to another conversation fails before delivery.
-- Group moderation resolves mapped IDs. Send `set_group_ban.duration` in seconds. The plugin converts it to milliseconds for Koishi. `set_group_add_request` can approve or reject real requests when the adapter supports it.
-
-### Optional OpenID queries
-
-With both switches enabled, a QQ group owner or admin can send `@机器人 群号` for the group OpenID and mapped group ID, or `@机器人 @成员 查询` for a member's OpenID. Use actual QQ mentions. **Everyone in the group can see the reply.** The plugin handles these commands locally, including permission denials. Leave `qqIdQueries` off if the backend handles the same commands.
+Replace the previous `qqTextImageLayout` and `qqIdQueries` settings with the new options explicitly. They apply to every attached adapter. Markdown conversion can read local files and fetch image URLs supplied by the client.
 
 ## License
 
@@ -143,7 +145,7 @@ MIT
 
 ## Extending OneBot actions
 
-When enabled, `server-onebot` is a complete OneBot v11 implementation. It starts the configured WebSocket server and/or reverse WebSocket clients, registers built-in actions, converts Koishi events into OneBot events, and dispatches incoming OneBot requests.
+`server-onebot` starts the configured WebSocket server and/or reverse WebSocket clients, registers built-in actions, converts Koishi events into OneBot events, and dispatches incoming OneBot requests.
 
 The implementation is exposed as the `onebot` Koishi service. Other plugins can inject it and add protocol extensions:
 

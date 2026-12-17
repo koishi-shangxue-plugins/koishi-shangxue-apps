@@ -7,64 +7,20 @@ import { pathToFileURL } from 'node:url'
 import { h } from 'koishi'
 import { MessageIdMapper, isPositiveInt32 } from '../src/overflow/message-id-mapper'
 import { EntityCache, PassiveReplyCache } from '../src/overflow/passive-reply-cache'
-import { decodeChannelId, decodeStringId, encodeChannelId, encodeStringId, resetFallbackIdMaps } from '../src/overflow/ids'
+import { decodeChannelId, decodeStringId, encodeChannelId, encodeStringId } from '../src/overflow/ids'
 import { oneBotMessageToElements, parseCQCode, sessionToOneBotEvent } from '../src/overflow/messages'
 import {
-  buildQQMarkdownTextImageElements, escapeQQMarkdown, normalizeMediaUrl, normalizeQQMediaTextElements,
-  shouldUseQQMarkdownLayout, supportsQQMarkdownImageAdapter,
+  buildMarkdownTextImageElements, escapeMarkdown, normalizeMediaUrl, normalizeMediaTextElements,
+  shouldUseMarkdownLayout, supportsMarkdownImageAdapter,
 } from '../src/overflow/media'
-import { createMessageHandlers } from '../src/overflow/handlers/message'
-import { createGroupHandlers } from '../src/overflow/handlers/group'
-import { createUserHandlers } from '../src/overflow/handlers/user'
+import { createMessageHandlers } from '../src/action/handlers/message'
+import { createGroupHandlers } from '../src/action/handlers/group'
+import { createUserHandlers } from '../src/action/handlers/user'
 import { createSystemHandlers } from '../src/action/handlers/system'
 
-function createMockContext(bots: any[] = []) {
-  const tables: Record<string, any[]> = {
-    binding: [],
-    bindingchannel: [],
-    channel: [],
-    channelprivate: [],
-  }
-
-  const matchesQuery = (row: any, query: Record<string, any>) => {
-    for (const [k, v] of Object.entries(query || {})) {
-      if (row[k] !== v) return false
-    }
-    return true
-  }
-
-  const database = {
-    async get(table: string, query: Record<string, any> = {}) {
-      const rows = tables[table] || []
-      return rows.filter(row => matchesQuery(row, query))
-    },
-    async create(table: string, row: any) {
-      tables[table] ||= []
-      tables[table].push(row)
-      return row
-    },
-    async set(table: string, query: Record<string, any>, patch: Record<string, any>) {
-      for (const row of tables[table] || []) {
-        if (matchesQuery(row, query)) Object.assign(row, patch)
-      }
-    },
-    async remove(table: string, query: Record<string, any>) {
-      tables[table] = (tables[table] || []).filter(row => !matchesQuery(row, query))
-    },
-  }
-
-  return {
-    bots,
-    database,
-    tables,
-    model: { extend() {} },
-    on() {},
-    middleware() {},
-  } as any
-}
+import { createMockContext } from './context'
 
 test('Inbound QQ GROUP_AT_MESSAGE_CREATE maps message_id to int32, cleans @bot + leading spaces, and keeps @otherUser', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const ctx = createMockContext()
 
@@ -112,16 +68,16 @@ test('Inbound QQ GROUP_AT_MESSAGE_CREATE maps message_id to int32, cleans @bot +
   assert.equal(typeof event.self_id, 'number')
   assert.equal(event.self_id, 123456789)
   assert.equal(typeof event.user_id, 'number')
-  assert.equal(event.user_id, 1001)
+  assert.equal(await decodeStringId(event.user_id, ctx), userOpenId)
   assert.equal(typeof event.group_id, 'number')
-  assert.equal(event.group_id, 1)
+  assert.equal(await decodeChannelId(event.group_id, ctx), groupOpenId)
   assert.equal(event.time, 1_700_000_000)
 
   // Reverse mapping recovers exact QQ ROBOT1.0_ message ID
   assert.equal(mapper.toPlatform(event.message_id), 'ROBOT1.0_6ALApn.ABC123XYZ')
 
   // Sender has zero null/undefined string fields and proper role
-  assert.equal(event.sender.user_id, 1001)
+  assert.equal(event.sender.user_id, event.user_id)
   assert.equal(event.sender.nickname, 'Alice')
   assert.equal(event.sender.card, '')
   assert.equal(event.sender.role, 'admin')
@@ -150,7 +106,6 @@ test('Inbound QQ GROUP_AT_MESSAGE_CREATE maps message_id to int32, cleans @bot +
 })
 
 test('QQ recall event maps message_id to int32 and encodes OpenIDs as numbers (never parseInt prefix)', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const ctx = createMockContext()
 
@@ -159,7 +114,7 @@ test('QQ recall event maps message_id to int32 and encodes OpenIDs as numbers (n
   const hexGroup = '77FEDCBA9876543210FEDCBA98765432'
   ctx.tables.binding.push({ pid: hexUser, aid: 55, platform: 'qq' })
 
-  const mapped = mapper.toNumeric('ROBOT1.0_recall_target')
+  const mapped = mapper.toNumeric('ROBOT1.0_recall_target', { platform: 'qq', selfId: '102030405', channelId: hexGroup })
   const recallEvent = await sessionToOneBotEvent({
     type: 'message-deleted',
     platform: 'qq',
@@ -175,14 +130,13 @@ test('QQ recall event maps message_id to int32 and encodes OpenIDs as numbers (n
 
   assert.equal(recallEvent.notice_type, 'group_recall')
   assert.equal(recallEvent.message_id, mapped)
-  assert.equal(recallEvent.user_id, 55)
-  assert.equal(recallEvent.operator_id, 55)
+  assert.equal(await decodeStringId(recallEvent.user_id, ctx), hexUser)
+  assert.equal(recallEvent.operator_id, recallEvent.user_id)
   assert.equal(typeof recallEvent.group_id, 'number')
   assert.notEqual(recallEvent.group_id, 77) // must NOT be corrupted by parseInt("77FE...")
 })
 
 test('Outbound send_group_msg auto-injects QQ passive reply session, increments msg_seq across replies, and returns int32 message_id', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const passiveCache = new PassiveReplyCache({ ttlMs: 290_000 })
   const sentCalls: Array<{ channelId: string; elements: any[]; options: any; seq: number }> = []
@@ -287,12 +241,12 @@ test('Outbound send_group_msg auto-injects QQ passive reply session, increments 
   passiveCache.record(inboundDmSession)
 
   const dmResp = await handlers.send_private_msg({
-    user_id: 77,
+    user_id: await encodeStringId(userOpenId, ctx, inboundDmSession),
     message: 'Private reply',
   }, { authorized: true, selfId: '123456789' })
 
   assert.equal(sentCalls.length, 3)
-  assert.equal(sentCalls[2].channelId, `dm:${userOpenId}`)
+  assert.equal(sentCalls[2].channelId, userOpenId)
   assert.equal(sentCalls[2].options?.session, inboundDmSession)
   assert.equal(sentCalls[2].seq, 1)
   assert.ok(isPositiveInt32(dmResp.message_id))
@@ -312,7 +266,6 @@ test('Outbound send_group_msg auto-injects QQ passive reply session, increments 
 })
 
 test('Outbound reply segment restores platform messageId into h.quote and skips unrelated auto-injection', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const passiveCache = new PassiveReplyCache({ ttlMs: 290_000 })
   const calls: Array<{ elements: any[]; options: any }> = []
@@ -330,7 +283,7 @@ test('Outbound reply segment restores platform messageId into h.quote and skips 
   const groupOpenId = 'GROUP_QQ_REPLY'
   const encodedGroupId = await encodeChannelId(groupOpenId, ctx)
 
-  const oldMsgNumeric = mapper.toNumeric('ROBOT1.0_OLD_UNCACHED')
+  const oldMsgNumeric = mapper.toNumeric('ROBOT1.0_OLD_UNCACHED', { platform: 'qq', selfId: '102030405', channelId: groupOpenId })
   const latestSession: any = {
     type: 'message',
     platform: 'qq',
@@ -341,10 +294,11 @@ test('Outbound reply segment restores platform messageId into h.quote and skips 
     isDirect: false,
     bot: mockQQBot,
   }
-  const latestMsgNumeric = mapper.toNumeric('ROBOT1.0_LATEST_99')
+  const latestMsgNumeric = mapper.toNumeric('ROBOT1.0_LATEST_99', latestSession)
   passiveCache.record(latestSession)
 
   const handlers = createMessageHandlers(ctx, {
+    overflowMode: true,
     selfId: '123456789',
     autoPassiveReply: true,
     messageIdMapper: mapper,
@@ -387,22 +341,22 @@ test('a reply cannot redirect a message across groups, private users or conversa
   const ctx = createMockContext([bot])
   const messageIdMapper = new MessageIdMapper()
   const passiveReplyCache = new PassiveReplyCache()
-  const config = { selfId: bot.selfId, messageIdMapper, passiveReplyCache }
+  const config = { selfId: bot.selfId, overflowMode: true, messageIdMapper, passiveReplyCache }
   const handlers = createMessageHandlers(ctx, config)
   const client = { authorized: true, selfId: bot.selfId }
   const first = await encodeChannelId('GROUP_A', ctx)
   const second = await encodeChannelId('GROUP_B', ctx)
-  const member = await encodeStringId('USER_A', ctx)
   const other = await encodeStringId('USER_B', ctx)
   const group = {
     type: 'message', platform: bot.platform, selfId: bot.selfId, bot,
     channelId: 'GROUP_A', guildId: 'GROUP_A', userId: 'USER_A', isDirect: false, messageId: 'GROUP_MSG',
   }
   const dm = { ...group, isDirect: true, channelId: 'private:USER_A', guildId: undefined, messageId: 'DM_MSG' }
+  const member = await encodeStringId('USER_A', ctx, dm)
   passiveReplyCache.record(group)
   passiveReplyCache.record(dm)
-  const groupId = messageIdMapper.toNumeric(group.messageId)
-  const dmId = messageIdMapper.toNumeric(dm.messageId)
+  const groupId = messageIdMapper.toNumeric(group.messageId, group)
+  const dmId = messageIdMapper.toNumeric(dm.messageId, dm)
   const quote = (id: number) => [{ type: 'reply', data: { id } }, { type: 'text', data: { text: 'test' } }]
   for (const params of [
     { group_id: second, message: quote(groupId) },
@@ -416,17 +370,15 @@ test('a reply cannot redirect a message across groups, private users or conversa
   assert.deepEqual(sent, [])
   await handlers.send_group_msg({ group_id: first, message: quote(groupId) }, client)
   await handlers.send_private_msg({ user_id: member, message: quote(dmId) }, client)
-  assert.deepEqual(sent, ['GROUP_A', 'USER_A'])
+  assert.deepEqual(sent, ['GROUP_A', 'private:USER_A'])
 
   // Metadata outlives the short-lived passive session, including for outbound broadcasts.
   passiveReplyCache.clear()
-  messageIdMapper.updateMetadata(groupId, { channelId: 'GROUP_A', isDirect: false })
   await assert.rejects(handlers.send_group_msg({ group_id: second, message: quote(groupId) }, client), /different conversation/)
   assert.equal(sent.length, 2)
 })
 
 test('Overflow can resolve the original sender and group of a quoted QQ broadcast', async () => {
-  resetFallbackIdMaps()
   const platformId = 'ROBOT1.0_BROADCAST'
   const bot: any = {
     platform: 'qq',
@@ -482,7 +434,6 @@ test('Overflow can resolve the original sender and group of a quoted QQ broadcas
 })
 
 test('get_msg and delete_msg restore platform message_id + channelId and gracefully fallback without bot.getMessage', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const deletedArgs: Array<[string, string]> = []
 
@@ -508,6 +459,7 @@ test('get_msg and delete_msg restore platform message_id + channelId and gracefu
     guildId: groupOpenId,
     userId: userOpenId,
     messageId: 'ROBOT1.0_GET_AND_DEL',
+    stripped: { atSelf: true },
     isDirect: false,
     timestamp: 1_700_000_500_000,
     elements: [h.at('102030405'), h.text(' /ping')],
@@ -523,7 +475,7 @@ test('get_msg and delete_msg restore platform message_id + channelId and gracefu
   const msgResp = await handlers.get_msg({ message_id: inboundEvent.message_id }, { authorized: true, selfId: '123456789' })
   assert.equal(msgResp.message_id, inboundEvent.message_id)
   assert.equal(msgResp.real_id, inboundEvent.message_id)
-  assert.equal(msgResp.sender.user_id, 88)
+  assert.equal(msgResp.sender.user_id, inboundEvent.user_id)
   assert.equal(msgResp.sender.nickname, 'Bob')
   assert.equal(msgResp.sender.role, 'owner')
   assert.equal(msgResp.raw_message, '/ping')
@@ -535,7 +487,6 @@ test('get_msg and delete_msg restore platform message_id + channelId and gracefu
 })
 
 test('Query APIs degrade gracefully on adapter-qq with numeric IDs and non-null string fields', async () => {
-  resetFallbackIdMaps()
   const entityCache = new EntityCache()
   const restrictedQQBot: any = {
     platform: 'qq',
@@ -619,7 +570,7 @@ test('Query APIs degrade gracefully on adapter-qq with numeric IDs and non-null 
   )
   assert.equal(memberList.length, 1)
   assert.equal(memberList[0].group_id, groupNum)
-  assert.equal(memberList[0].user_id, 303)
+  assert.equal(await decodeStringId(memberList[0].user_id, ctx), userOpenId)
   assert.equal(memberList[0].nickname, 'Charlie')
 
   // get_status with empty ctx.bots degrades safely instead of throwing
@@ -692,7 +643,6 @@ test('Media URL normalization, CQ-code parsing, and non-QQ adapter compatibility
 })
 
 test('Expired passive reply context is not injected and qqguild subchannel passive reply routes accurately', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const passiveCache = new PassiveReplyCache({ ttlMs: 100 })
   const calls: Array<{ channelId: string; options: any }> = []
@@ -709,7 +659,6 @@ test('Expired passive reply context is not injected and qqguild subchannel passi
   const ctx = createMockContext([mockGuildBot])
   const guildId = 'GUILD_999'
   const subChannelId = 'SUBCHANNEL_123'
-  const encodedGroupId = await encodeChannelId(guildId, ctx)
 
   const guildSession: any = {
     type: 'message',
@@ -723,6 +672,7 @@ test('Expired passive reply context is not injected and qqguild subchannel passi
     bot: mockGuildBot,
   }
 
+  const encodedGroupId = await encodeChannelId(subChannelId, ctx, guildSession)
   // Record with current timestamp -> HIT, routes to exact subchannel with session
   passiveCache.record(guildSession, Date.now())
   const handlers = createMessageHandlers(ctx, {
@@ -750,12 +700,11 @@ test('Expired passive reply context is not injected and qqguild subchannel passi
     message: 'after expiry',
   }, { authorized: true, selfId: '123456789' })
 
-  assert.equal(calls[1].channelId, guildId)
+  assert.equal(calls[1].channelId, subChannelId)
   assert.equal(calls[1].options, undefined)
 })
 
 test('get_msg restores platform ID for adapters implementing getMessage and converts response IDs to int32/numeric', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const fetchedCalls: Array<[string, string]> = []
 
@@ -794,7 +743,7 @@ test('get_msg restores platform ID for adapters implementing getMessage and conv
   assert.deepEqual(fetchedCalls, [['SUB_555', 'ROBOT1.0_GUILD_FETCH_1']])
   assert.equal(resp.message_id, mappedId)
   assert.equal(resp.real_id, mappedId)
-  assert.equal(resp.sender.user_id, 404)
+  assert.equal(await decodeStringId(resp.sender.user_id, ctx), 'GUILD_AUTHOR_1')
   assert.equal(resp.sender.nickname, 'GuildUser')
   assert.equal(resp.sender.card, 'GU')
   assert.equal(resp.time, 1_700_001_000)
@@ -803,7 +752,6 @@ test('get_msg restores platform ID for adapters implementing getMessage and conv
 })
 
 test('QQ platform reorders single-image text+image messages to image-before-text for single-bubble delivery', async () => {
-  resetFallbackIdMaps()
   const mapper = new MessageIdMapper()
   const passiveCache = new PassiveReplyCache({ ttlMs: 290_000 })
   const sentOnQQ: any[][] = []
@@ -827,7 +775,7 @@ test('QQ platform reorders single-image text+image messages to image-before-text
   }
 
   // Unit check: SteamWatcherX style [text, newline, img] -> [img, trimmed text]
-  const reordered = normalizeQQMediaTextElements([
+  const reordered = normalizeMediaTextElements([
     h.text('WASTED- 正在玩 OBS Studio'),
     h.text('\n'),
     h.image('data:image/png;base64,iVBORw0KGgo='),
@@ -838,7 +786,7 @@ test('QQ platform reorders single-image text+image messages to image-before-text
   assert.equal(reordered[1].attrs.content, 'WASTED- 正在玩 OBS Studio')
 
   // Preserves leading quote element before image and text
-  const withQuote = normalizeQQMediaTextElements([
+  const withQuote = normalizeMediaTextElements([
     h.quote('ROBOT1.0_ORIG'),
     h.text('caption\n'),
     h.image('https://example.com/a.png'),
@@ -848,16 +796,16 @@ test('QQ platform reorders single-image text+image messages to image-before-text
 
   // Multi-image or video+text stays untouched
   const multiImg = [h.text('a'), h.image('https://example.com/1.png'), h.image('https://example.com/2.png')]
-  assert.deepEqual(normalizeQQMediaTextElements(multiImg), multiImg)
+  assert.deepEqual(normalizeMediaTextElements(multiImg), multiImg)
   const withVideo = [h.text('a'), h.video('https://example.com/v.mp4')]
-  assert.deepEqual(normalizeQQMediaTextElements(withVideo), withVideo)
+  assert.deepEqual(normalizeMediaTextElements(withVideo), withVideo)
 
   // Integration check through send_group_msg on qq (explicit media layout) vs qqguild
   const ctxQQ = createMockContext([mockQQBot])
   const groupQQ = await encodeChannelId('GROUP_STEAM_1', ctxQQ)
   const handlersQQ = createMessageHandlers(ctxQQ, {
     selfId: '123456789',
-    qqTextImageLayout: 'media',
+    textImageLayout: 'media',
     messageIdMapper: mapper,
     passiveReplyCache: passiveCache,
   })
@@ -872,12 +820,12 @@ test('QQ platform reorders single-image text+image messages to image-before-text
   assert.deepEqual(sentOnQQ[0].map(e => e.type), ['img', 'text'])
   assert.equal(sentOnQQ[0][1].attrs.content, 'WASTED- 正在玩 OBS Studio')
 
-  // qqguild uses text-before-image and must NOT reorder
+  // The same layout policy applies to every adapter.
   const ctxGuild = createMockContext([mockGuildBot])
   const groupGuild = await encodeChannelId('GUILD_STEAM_1', ctxGuild)
   const handlersGuild = createMessageHandlers(ctxGuild, {
     selfId: '123456789',
-    qqTextImageLayout: 'media',
+    textImageLayout: 'media',
     messageIdMapper: mapper,
     passiveReplyCache: passiveCache,
   })
@@ -889,13 +837,12 @@ test('QQ platform reorders single-image text+image messages to image-before-text
     ],
   }, { authorized: true, selfId: '123456789' })
   assert.equal(sentOnGuild.length, 1)
-  assert.deepEqual(sentOnGuild[0].map(e => e.type), ['text', 'img'])
+  assert.deepEqual(sentOnGuild[0].map(e => e.type), ['img', 'text'])
 })
 
 const TINY_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='
 
 test('QQ markdown layout preserves plugin order (text-first -> markdown, image-first -> native media, mixed -> exact order)', async () => {
-  resetFallbackIdMaps()
   const tmpDir = mkdtempSync(join(tmpdir(), 'onebot-md-test-'))
   try {
     const pngPath = join(tmpDir, 'steam-card.png')
@@ -904,19 +851,19 @@ test('QQ markdown layout preserves plugin order (text-first -> markdown, image-f
 
     // 1. Image-before-text (single image): keep native msg_type:7 without Markdown
     assert.equal(
-      shouldUseQQMarkdownLayout([h.image(fileUrl), h.text('图片在上，文字在下')]),
+      shouldUseMarkdownLayout([h.image(fileUrl), h.text('图片在上，文字在下')]),
       false,
     )
     // Pure text / pure image: never Markdown
-    assert.equal(shouldUseQQMarkdownLayout([h.text('only text')]), false)
-    assert.equal(shouldUseQQMarkdownLayout([h.image(fileUrl)]), false)
+    assert.equal(shouldUseMarkdownLayout([h.text('only text')]), false)
+    assert.equal(shouldUseMarkdownLayout([h.image(fileUrl)]), false)
 
     // 2. Text-before-image (SteamWatcherX style): use Markdown with local file:// converted to data URI
     assert.equal(
-      shouldUseQQMarkdownLayout([h.text('WASTED- 正在玩 OBS Studio\n'), h.image(fileUrl)]),
+      shouldUseMarkdownLayout([h.text('WASTED- 正在玩 OBS Studio\n'), h.image(fileUrl)]),
       true,
     )
-    const builtTextFirst = await buildQQMarkdownTextImageElements([
+    const builtTextFirst = await buildMarkdownTextImageElements([
       h.quote('ROBOT1.0_QUOTE_1'),
       h.text('WASTED- 正在玩 OBS Studio\n'),
       h.image(fileUrl),
@@ -925,11 +872,11 @@ test('QQ markdown layout preserves plugin order (text-first -> markdown, image-f
     assert.deepEqual(builtTextFirst.map(e => e.type), ['quote', 'markdown'])
     assert.equal(builtTextFirst[0].attrs.id, 'ROBOT1.0_QUOTE_1')
     assert.deepEqual(builtTextFirst[1].children.map((c: any) => c.type), ['text', 'img'])
-    assert.equal(builtTextFirst[1].children[0].attrs.content, `${escapeQQMarkdown('WASTED- 正在玩 OBS Studio')}\n`)
+    assert.equal(builtTextFirst[1].children[0].attrs.content, `${escapeMarkdown('WASTED- 正在玩 OBS Studio')}\n`)
     assert.equal(builtTextFirst[1].children[1].attrs.src, `data:image/png;base64,${TINY_PNG_BASE64}`)
 
     // 3. Interleaved text -> img -> text -> img keeps exact plugin order
-    const builtMixed = await buildQQMarkdownTextImageElements([
+    const builtMixed = await buildMarkdownTextImageElements([
       h.text('第一行'),
       h.image(fileUrl),
       h.text('中间说明'),
@@ -959,13 +906,13 @@ test('QQ markdown layout preserves plugin order (text-first -> markdown, image-f
     }
 
     const crackBot = new CrackQQBot()
-    assert.equal(supportsQQMarkdownImageAdapter(crackBot), true)
+    assert.equal(supportsMarkdownImageAdapter(crackBot), true)
 
     const ctx = createMockContext([crackBot])
     const groupId = await encodeChannelId('GROUP_MD_1', ctx)
     const handlers = createMessageHandlers(ctx, {
       selfId: '123456789',
-      qqTextImageLayout: 'markdown',
+      textImageLayout: 'markdown',
       messageIdMapper: new MessageIdMapper(),
       passiveReplyCache: new PassiveReplyCache({ ttlMs: 290_000 }),
     })
@@ -1000,12 +947,12 @@ test('QQ markdown layout preserves plugin order (text-first -> markdown, image-f
 })
 
 test('QQ markdown layout falls back cleanly to msg_type:7 on failure or standard @satorijs/adapter-qq', async () => {
-  resetFallbackIdMaps()
   const dataUri = `base64://${TINY_PNG_BASE64}`
 
   // 1. Markdown send failure triggers automatic fallback to msg_type:7 [img, text]
   const attempts: any[][] = []
   const failingMarkdownBot: any = {
+    constructor: { MessageEncoder: class { renderMarkdownDataImages() {} } },
     platform: 'qq',
     selfId: '7064422951',
     async sendMessage(_channelId: string, elements: any[]) {
@@ -1022,7 +969,7 @@ test('QQ markdown layout falls back cleanly to msg_type:7 on failure or standard
   const groupFail = await encodeChannelId('GROUP_MD_FALLBACK', ctxFail)
   const handlersFail = createMessageHandlers(ctxFail, {
     selfId: '123456789',
-    qqTextImageLayout: 'markdown',
+    textImageLayout: 'markdown',
     messageIdMapper: new MessageIdMapper(),
     passiveReplyCache: new PassiveReplyCache({ ttlMs: 290_000 }),
   })
@@ -1055,13 +1002,13 @@ test('QQ markdown layout falls back cleanly to msg_type:7 on failure or standard
     }
   }
   const officialBot = new OfficialQQBot()
-  assert.equal(supportsQQMarkdownImageAdapter(officialBot), false)
+  assert.equal(supportsMarkdownImageAdapter(officialBot), false)
 
   const ctxStd = createMockContext([officialBot])
   const groupStd = await encodeChannelId('GROUP_MD_STD', ctxStd)
   const handlersStd = createMessageHandlers(ctxStd, {
     selfId: '123456789',
-    qqTextImageLayout: 'markdown',
+    textImageLayout: 'markdown',
     messageIdMapper: new MessageIdMapper(),
     passiveReplyCache: new PassiveReplyCache({ ttlMs: 290_000 }),
   })
@@ -1089,7 +1036,7 @@ test('QQ markdown layout falls back cleanly to msg_type:7 on failure or standard
   const groupOrig = await encodeChannelId('GROUP_MD_ORIG', ctxOrig)
   const handlersOrig = createMessageHandlers(ctxOrig, {
     selfId: '123456789',
-    qqTextImageLayout: 'original',
+    textImageLayout: 'original',
     messageIdMapper: new MessageIdMapper(),
     passiveReplyCache: new PassiveReplyCache({ ttlMs: 290_000 }),
   })

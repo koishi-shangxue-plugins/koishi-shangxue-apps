@@ -1,213 +1,141 @@
-import { oneBotMessageToElements, decodeStringId, decodeChannelId, sendWithSession } from '../../utils'
-import { logInfo, loggerError, loggerInfo } from '../../../src/index'
-import { ActionHandler, ClientState } from '../../types'
-import { BotFinder } from '../../bot-finder'
-import { Context } from 'koishi'
+import type { Context } from 'koishi'
+import { requireBot } from '../../bot-finder'
+import { logInfo } from '../../index'
+import type { ActionHandler, OneBotHandlerConfig, OneBotMessage } from '../../types'
+import { encodeChannelId, encodeStringId, normalizeSelfId, resolveIdentity, Route } from '../../overflow/ids'
+import { defaultMessageIdMapper, MessageIdMetadata } from '../../overflow/message-id-mapper'
+import {
+  elementsToOneBotMessage, oneBotMessageToElements, oneBotSegmentsToRawMessage, parseCQCode, toUnixSeconds,
+} from '../../overflow/messages'
+import { sendToRoute } from '../../overflow/send'
 
-
-
-
-async function sendMessage(
-  ctx: Context,
-  params: {
-    message: string | any[]
-    user_id?: string | number
-    group_id?: string | number
-    message_type?: 'private' | 'group'
-  },
-  clientState: ClientState
-): Promise<{ message_id: string | string[] }> {
-  logInfo(`=== sendMessage called ===`)
-  logInfo(`clientState.selfId: ${clientState.selfId}`)
-  logInfo(`clientState.lastMessageId: ${clientState.lastMessageId}`)
-  logInfo(`params: ${JSON.stringify(params)}`)
-
-  const elements = await oneBotMessageToElements(params.message, ctx)
-
-
-  let isPrivate = false
-  let targetChannelId: string
-  let targetUserId: string | null = null
-
-
-  if (params.message_type === 'group') {
-
-    isPrivate = false
-    if (params.group_id) {
-      targetChannelId = await decodeChannelId(params.group_id, ctx)
-    } else {
-      throw new Error('group_id is required for group message')
-    }
-    targetUserId = null
-  } else if (params.message_type === 'private') {
-
-    isPrivate = true
-    if (params.user_id) {
-      targetUserId = await decodeStringId(params.user_id, ctx)
-      targetChannelId = `private:${targetUserId}`
-    } else {
-      throw new Error('user_id is required for private message')
-    }
-  } else if (params.group_id) {
-
-    isPrivate = false
-    targetChannelId = await decodeChannelId(params.group_id, ctx)
-    targetUserId = null
-  } else if (params.user_id) {
-
-    isPrivate = true
-    targetUserId = await decodeStringId(params.user_id, ctx)
-    targetChannelId = `private:${targetUserId}`
-  } else {
-    throw new Error('Invalid parameters: must specify message_type or provide user_id/group_id')
-  }
-
-
-  const result = await sendWithSession(
-    ctx,
-    targetChannelId,
-    targetUserId,
-    elements,
-    isPrivate,
-    clientState.selfId
-  )
-
-  return {
-    message_id: Array.isArray(result) ? result[0] : result
-  }
+interface SendParams {
+  message_type?: 'group' | 'private'
+  group_id?: number | string
+  user_id?: number | string
+  message: string | OneBotMessage[]
+  auto_escape?: boolean
 }
 
-export function createMessageHandlers(ctx: Context, config?: { selfId: string }, botFinder?: BotFinder): Record<string, ActionHandler> {
+export function createMessageHandlers(ctx: Context, config?: OneBotHandlerConfig): Record<string, ActionHandler> {
+  const mapper = config?.messageIdMapper ?? defaultMessageIdMapper
+  const loginId = normalizeSelfId(config?.selfId)
 
-  const finder = botFinder || new BotFinder(ctx)
+  async function send(params: SendParams) {
+    const direct = params.message_type ? params.message_type === 'private' : params.group_id == null
+    const target = direct
+      ? await resolveIdentity(ctx, 'user', params.user_id)
+      : await resolveIdentity(ctx, 'channel', params.group_id)
+    const route: Route = {
+      platform: target.platform, selfId: target.selfId,
+      channelId: target.channelId, guildId: target.guildId,
+      isDirect: direct, userId: direct ? target.rawId : undefined,
+    }
+    const bot = requireBot(ctx, route)
+    const input = params.message
+    const parse = config?.overflowMode === true && !params.auto_escape
+    let segments: OneBotMessage[]
+    if (typeof input === 'string') {
+      segments = parse && input.includes('[CQ:') ? parseCQCode(input) : [{ type: 'text', data: { text: input } }]
+    } else {
+      segments = input
+    }
+    const elements = await oneBotMessageToElements(segments, ctx, {
+      route, loginId, messageIdMapper: mapper, autoEscape: !parse,
+    })
+    if (!elements.length) throw new Error('Empty message')
+    if (direct && !route.channelId && bot.createDirectChannel) {
+      const channel = await bot.createDirectChannel(route.userId, route.guildId || undefined)
+      if (!channel?.id) throw new Error('Adapter returned no direct channel')
+      route.channelId = channel.id
+      await encodeStringId(route.userId, ctx, route)
+    }
+    const result = await sendToRoute(ctx, route, elements, config)
+    const platformId = Array.isArray(result) ? result[0] : result
+    if (!platformId) throw new Error('Adapter returned no message ID')
+    const meta: MessageIdMetadata = {
+      ...route,
+      timestamp: Math.floor(Date.now() / 1000),
+      messageType: direct ? 'private' : 'group',
+      rawMessage: oneBotSegmentsToRawMessage(segments),
+      message: segments,
+      sender: {
+        user_id: loginId, nickname: config?.selfname || 'Bot of Koishi', card: '',
+        sex: 'unknown', age: 0, area: '', level: '0', role: 'member', title: '',
+      },
+    }
+    const message_id = mapper.toNumeric(platformId, meta)
+    // Some adapters expose a second identifier for delayed quotes.
+    try {
+      const references = (bot as { messageReferences?: { get(channel: string, id: string): string } }).messageReferences
+      const alias = references?.get(route.channelId, platformId)
+      if (typeof alias === 'string') mapper.rememberReference(message_id, alias)
+    } catch (error) {
+      logInfo('Could not read message reference: %s', error)
+    }
+    return { message_id }
+  }
+
+  function lookup(id: string | number) {
+    const entry = mapper.getEntry(id)
+    const meta = entry?.meta
+    if (!meta?.platform || !meta.selfId || meta.requestType) throw new Error('Unknown or expired message ID')
+    const route = { ...meta, platform: meta.platform, selfId: meta.selfId }
+    return { entry, meta, route, bot: requireBot(ctx, route) }
+  }
 
   return {
+    send_msg: send,
+    send_group_msg: params => send({ ...params, message_type: 'group' }),
+    send_private_msg: params => send({ ...params, message_type: 'private' }),
+    send_group_forward_msg: params => send({ ...params, message: params.messages, message_type: 'group' }),
+    send_private_forward_msg: params => send({ ...params, message: params.messages, message_type: 'private' }),
 
-
-    send_msg: async (params: {
-      message_type?: 'private' | 'group'
-      user_id?: string | number
-      group_id?: string | number
-      message: string | any[]
-      auto_escape?: boolean
-    }, clientState: ClientState) => {
-      return await sendMessage(ctx, params, clientState)
-    },
-
-
-    send_private_msg: async (params: {
-      user_id: string | number
-      message: string | any[]
-      auto_escape?: boolean
-    }, clientState: ClientState) => {
-      return await sendMessage(ctx, { ...params, message_type: 'private' }, clientState)
-    },
-
-
-    send_group_msg: async (params: {
-      group_id: string | number
-      message: string | any[]
-      auto_escape?: boolean
-    }, clientState: ClientState) => {
-      return await sendMessage(ctx, { ...params, message_type: 'group' }, clientState)
-    },
-
-
-    delete_msg: async (params: {
-      message_id: string | number
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      try {
-        await bot.deleteMessage('', params.message_id.toString())
-      } catch (error) {
-
-      }
-
+    delete_msg: async ({ message_id }) => {
+      const { entry, route, bot } = lookup(message_id)
+      if (!route.channelId) throw new Error('Unknown message channel')
+      await bot.deleteMessage(route.channelId, entry.platformId)
       return {}
     },
 
-
-    get_msg: async (params: {
-      message_id: string | number
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      try {
-
-        const message = await bot.getMessage('', params.message_id.toString())
-
-        return {
-          message_id: message.id,
-          real_id: message.id,
-          sender: {
-            user_id: message.user?.id || '',
-            nickname: message.user?.name || message.user?.nick || '',
-            card: message.user?.nick || '',
-            sex: 'unknown',
-            age: 0,
-            area: '',
-            level: '0',
-            role: 'member',
-            title: '',
-          },
-          time: Math.floor(message.timestamp / 1000),
-          message: [],
-          message_type: message.channel?.type === 1 ? 'private' : 'group',
+    get_msg: async ({ message_id }) => {
+      const { entry, meta, route, bot } = lookup(message_id)
+      let message: Awaited<ReturnType<typeof bot.getMessage>>
+      if (route.channelId && bot.getMessage) {
+        try {
+          message = await bot.getMessage(route.channelId, entry.platformId)
+        } catch (error) {
+          logInfo('Using cached message: %s', error)
         }
-      } catch (error) {
-        throw new Error('Message not found')
       }
-    },
-
-
-    send_group_forward_msg: async (params: {
-      group_id: string | number
-      messages: any[]
-    }, clientState: ClientState) => {
-
-
-      return await sendMessage(ctx, {
-        group_id: params.group_id,
-        message: params.messages,
-        message_type: 'group'
-      }, clientState)
-    },
-
-
-    send_private_forward_msg: async (params: {
-      user_id: string | number
-      messages: any[]
-    }, clientState: ClientState) => {
-      return await sendMessage(ctx, {
-        user_id: params.user_id,
-        message: params.messages,
-        message_type: 'private'
-      }, clientState)
-    },
-
-
-    mark_msg_as_read: async (params: {
-      message_id: string | number
-    }, clientState: ClientState) => {
-
-      return {}
-    },
-
-
-    get_forward_msg: async (params: {
-      id: string
-    }, clientState: ClientState) => {
-
+      const senderId = message?.user?.id || meta.userId
+      const userId = meta.sender?.user_id ?? (senderId && (senderId === bot.selfId || senderId === bot.user?.id)
+        ? loginId : await encodeStringId(senderId, ctx, { platform: bot.platform, selfId: bot.selfId }))
+      let segments = meta.message || []
+      if (message?.elements?.length) {
+        segments = await elementsToOneBotMessage(message.elements, ctx, route.platform, {
+          selfId: bot.selfId, botUserId: bot.user?.id, messageIdMapper: mapper, route, loginId,
+        })
+      } else if (message?.content) {
+        segments = [{ type: 'text', data: { text: message.content } }]
+      }
       return {
-        messages: []
+        message_id: entry.numericId,
+        real_id: entry.numericId,
+        sender: {
+          sex: 'unknown', age: 0, area: '', level: '0', role: 'member', title: '',
+          ...meta.sender, user_id: userId,
+          nickname: message?.user?.name || message?.user?.nick || meta.sender?.nickname || '',
+          card: message?.user?.nick || meta.sender?.card || '',
+        },
+        time: toUnixSeconds(message?.timestamp ?? meta.timestamp),
+        message: segments,
+        raw_message: oneBotSegmentsToRawMessage(segments) || meta.rawMessage || '',
+        message_type: route.isDirect ? 'private' : 'group',
+        ...(!route.isDirect && { group_id: await encodeChannelId(route.channelId, ctx, route) }),
       }
     },
+    mark_msg_as_read: async () => ({}),
+    get_forward_msg: async () => ({ messages: [] }),
   }
 }

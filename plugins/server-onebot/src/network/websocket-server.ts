@@ -54,7 +54,7 @@ export class WebSocketServer {
         return socket.close(1008, 'invalid x-client-role')
       }
 
-      const selfId = headers['x-self-id']?.toString() || this.config.selfId || '114514'
+      const selfId = this.config.selfId || headers['x-self-id']?.toString()
       if (!this.checkAuth(headers)) {
         logInfo('OneBot WebSocket client authentication failed')
         return socket.close(1008, 'invalid token')

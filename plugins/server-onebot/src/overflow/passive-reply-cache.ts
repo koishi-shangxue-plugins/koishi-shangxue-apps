@@ -1,4 +1,4 @@
-import { logInfo } from '../index'
+import { conversationKey, Route, userKey } from './ids'
 
 export const DEFAULT_PASSIVE_REPLY_TTL_SECONDS = 290
 export const DEFAULT_PASSIVE_REPLY_TTL_MS = DEFAULT_PASSIVE_REPLY_TTL_SECONDS * 1000
@@ -6,14 +6,9 @@ export const DEFAULT_MAX_PASSIVE_CONVERSATIONS = 5000
 export const DEFAULT_MAX_PASSIVE_MESSAGES = 10000
 export const DEFAULT_MAX_RECENT_SESSIONS = 1000
 
-export const QQ_OFFICIAL_PLATFORMS = new Set(['qq', 'qqguild'])
-
-export function isQQOfficialPlatform(platform?: string): boolean {
-  return typeof platform === 'string' && QQ_OFFICIAL_PLATFORMS.has(platform)
-}
-
 export interface PassiveReplyEntry {
   session: any
+  event?: Record<string, any>
   messageId: string
   channelId: string
   guildId?: string
@@ -26,7 +21,7 @@ export interface PassiveReplyEntry {
 }
 
 export interface PassiveReplyCacheOptions {
-  /** Cache entry TTL in milliseconds (default: 290_000 ms = 4m50s, under QQ's 5m window). */
+  /** Cache entry TTL in milliseconds (default: 290_000 ms = 4m50s). */
   ttlMs?: number
   /** Maximum conversation slots per group/private map (default: 5000). */
   maxConversations?: number
@@ -57,15 +52,6 @@ export interface CachedUserMeta {
   updatedAt: number
 }
 
-function stripPrivatePrefix(id: string): string {
-  return id.startsWith('private:') ? id.slice('private:'.length) : id
-}
-
-/**
- * Caches recent inbound Koishi sessions so QQ official adapters (`qq` / `qqguild`)
- * can automatically inject passive reply context (`options.session` -> `msg_id` & auto-incrementing `msg_seq`)
- * when OneBot clients send replies without an explicit `reply` segment.
- */
 export class PassiveReplyCache {
   private ttlMs: number
   private readonly maxConversations: number
@@ -121,20 +107,12 @@ export class PassiveReplyCache {
       session.type === 'message-created' ||
       session.type === undefined
     const messageId = session.messageId ? String(session.messageId) : ''
-    const hasEventToken = Boolean(messageId || session.qq?.id)
-
-    if (!isMessageEvent && !hasEventToken) {
-      return null
-    }
+    if (!isMessageEvent) return null
 
     const isDirect = Boolean(session.isDirect)
     const rawUserId = session.userId ? String(session.userId) : undefined
     const rawGuildId = session.guildId ? String(session.guildId) : undefined
-    const rawChannelId = session.channelId
-      ? String(session.channelId)
-      : isDirect
-        ? (rawUserId ? `private:${rawUserId}` : '')
-        : (rawGuildId || '')
+    const rawChannelId = String(session.channelId || (isDirect ? '' : rawGuildId) || '')
 
     if (!rawChannelId && !rawUserId) {
       return null
@@ -153,27 +131,10 @@ export class PassiveReplyCache {
       isAtSelf: Boolean(session.stripped?.atSelf),
     }
 
-    if (isDirect) {
-      if (rawUserId) {
-        this.setBounded(this.privateLatest, stripPrivatePrefix(rawUserId), entry, this.maxConversations)
-      }
-      if (rawChannelId) {
-        const cleanChannel = stripPrivatePrefix(rawChannelId)
-        if (cleanChannel && cleanChannel !== rawUserId) {
-          this.setBounded(this.privateLatest, cleanChannel, entry, this.maxConversations)
-        }
-      }
-    } else {
-      if (rawChannelId) {
-        this.setBounded(this.groupLatest, rawChannelId, entry, this.maxConversations)
-      }
-      if (rawGuildId && rawGuildId !== rawChannelId) {
-        this.setBounded(this.groupLatest, rawGuildId, entry, this.maxConversations)
-      }
-    }
-
+    const latest = isDirect ? this.privateLatest : this.groupLatest
+    this.setBounded(latest, conversationKey(entry), entry, this.maxConversations)
     if (messageId) {
-      this.setBounded(this.byMessageId, messageId, entry, this.maxMessages)
+      this.setBounded(this.byMessageId, conversationKey(entry, messageId), entry, this.maxMessages)
     }
 
     this.recentSessions.push(entry)
@@ -183,77 +144,22 @@ export class PassiveReplyCache {
 
     this.pruneExpiredRecent(now)
 
-    logInfo(
-      '[onebot:passive-reply] Cached %s session (platform=%s, channelId=%s, userId=%s, msgId=%s, ttl=%dms)',
-      isDirect ? 'private' : 'group',
-      entry.platform,
-      entry.channelId,
-      entry.userId || '',
-      entry.messageId || 'none',
-      this.ttlMs,
-    )
-
     return entry
   }
 
-  /**
-   * Returns the latest unexpired passive reply entry for a group/guild channel, or `undefined`.
-   */
-  getLatestGroup(channelId: string, now: number = Date.now()): PassiveReplyEntry | undefined {
-    if (!channelId) return undefined
-    const entry = this.groupLatest.get(channelId)
-    if (!entry) return undefined
-    if (this.isExpired(entry, now)) {
-      this.groupLatest.delete(channelId)
-      return undefined
-    }
-    return entry
+  getLatest(route: Route, now = Date.now()) {
+    return this.lookup(route.isDirect ? this.privateLatest : this.groupLatest, conversationKey(route), now)
   }
 
-  /**
-   * Returns the latest unexpired passive reply entry for a private chat user, or `undefined`.
-   */
-  getLatestPrivate(userId: string, now: number = Date.now()): PassiveReplyEntry | undefined {
-    if (!userId) return undefined
-    const key = stripPrivatePrefix(String(userId))
-    const entry = this.privateLatest.get(key)
-    if (!entry) return undefined
-    if (this.isExpired(entry, now)) {
-      this.privateLatest.delete(key)
-      return undefined
-    }
-    return entry
+  getByMessageId(route: Route, messageId: string, now = Date.now()) {
+    return this.lookup(this.byMessageId, conversationKey(route, messageId), now)
   }
 
-  /**
-   * Returns the unexpired passive reply entry matching a specific platform `messageId`.
-   */
-  getByMessageId(messageId: string, now: number = Date.now()): PassiveReplyEntry | undefined {
-    if (!messageId) return undefined
-    const entry = this.byMessageId.get(messageId)
-    if (!entry) return undefined
-    if (this.isExpired(entry, now)) {
-      this.byMessageId.delete(messageId)
-      return undefined
-    }
-    return entry
-  }
-
-  /**
-   * Resolves the latest unexpired entry for either a private user or group channel.
-   */
-  getLatest(targetChannelId: string, targetUserId: string | null, isPrivate: boolean, now: number = Date.now()): PassiveReplyEntry | undefined {
-    if (isPrivate) {
-      if (targetUserId) {
-        const byUser = this.getLatestPrivate(targetUserId, now)
-        if (byUser) return byUser
-      }
-      if (targetChannelId) {
-        return this.getLatestPrivate(targetChannelId, now)
-      }
-      return undefined
-    }
-    return this.getLatestGroup(targetChannelId, now)
+  private lookup(index: Map<string, PassiveReplyEntry>, key: string, now: number) {
+    const entry = index.get(key)
+    if (!entry || !this.isExpired(entry, now)) return entry
+    index.delete(key)
+    return undefined
   }
 
   /**
@@ -330,7 +236,7 @@ export class PassiveReplyCache {
 
 /**
  * Lightweight bounded in-memory cache of groups, group members, and users seen in inbound sessions.
- * Used as graceful fallback when official QQ adapters do not implement or restrict list/info APIs.
+ * Used as graceful fallback when adapters do not implement or restrict list/info APIs.
  */
 export class EntityCache {
   private readonly maxEntries: number
@@ -348,10 +254,10 @@ export class EntityCache {
     const userId = session.userId ? String(session.userId) : ''
     const nickname = String(session.author?.name || session.author?.nick || session.username || '')
     const card = String(session.author?.nick || '')
-    const role = extractMemberRole(session.author?.roles)
+    const role = extractMemberRole(session.event?.member?.roles ?? session.author?.roles)
 
     if (userId) {
-      this.setBounded(this.users, userId, {
+      this.setBounded(this.users, userKey(session, userId), {
         userId,
         nickname: nickname || card || userId,
         updatedAt: now,
@@ -360,8 +266,8 @@ export class EntityCache {
 
     const isGroup = !session.isDirect && Boolean(session.guildId || session.channelId)
     if (isGroup) {
-      const groupId = String(session.guildId || session.channelId)
-      const groupName = String(session.event?.guild?.name || session.event?.channel?.name || '')
+      const groupId = conversationKey(session)
+      const groupName = String(session.event?.channel?.name || session.event?.guild?.name || '')
       const existingGroup = this.groups.get(groupId)
       this.setBounded(this.groups, groupId, {
         channelId: groupId,
@@ -391,25 +297,25 @@ export class EntityCache {
     }
   }
 
-  getGroup(channelId: string): CachedGroupMeta | undefined {
-    return this.groups.get(channelId)
+  getGroup(route: Route): CachedGroupMeta | undefined {
+    return this.groups.get(conversationKey(route))
   }
 
   getAllGroups(): CachedGroupMeta[] {
     return Array.from(this.groups.values())
   }
 
-  getMember(channelId: string, userId: string): CachedMemberMeta | undefined {
-    return this.groupMembers.get(channelId)?.get(userId)
+  getMember(route: Route, userId: string): CachedMemberMeta | undefined {
+    return this.groupMembers.get(conversationKey(route))?.get(userId)
   }
 
-  getGroupMembers(channelId: string): CachedMemberMeta[] {
-    const members = this.groupMembers.get(channelId)
+  getGroupMembers(route: Route): CachedMemberMeta[] {
+    const members = this.groupMembers.get(conversationKey(route))
     return members ? Array.from(members.values()) : []
   }
 
-  getUser(userId: string): CachedUserMeta | undefined {
-    return this.users.get(userId)
+  getUser(route: Route, userId: string): CachedUserMeta | undefined {
+    return this.users.get(userKey(route, userId))
   }
 
   getAllUsers(): CachedUserMeta[] {
@@ -441,8 +347,8 @@ export function extractMemberRole(roles?: any[]): 'owner' | 'admin' | 'member' {
       ? role
       : (role && typeof role === 'object' ? String(role.id ?? role.name ?? '') : String(role ?? ''))
     const lower = raw.toLowerCase()
-    if (lower === 'owner' || lower === '4') return 'owner'
-    if (lower === 'admin' || lower === 'administrator' || lower === '2') isAdmin = true
+    if (lower === 'owner') return 'owner'
+    if (lower === 'admin' || lower === 'administrator') isAdmin = true
   }
   return isAdmin ? 'admin' : 'member'
 }

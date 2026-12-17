@@ -91,7 +91,7 @@ test('MessageIdMapper enforces maxSize with LRU eviction and refreshes recency o
   const idD = mapper.toNumeric('ROBOT1.0_D', { channelId: 'g4' })
   assert.equal(mapper.size, 3)
 
-  assert.equal(mapper.hasPlatform('ROBOT1.0_B'), false)
+  assert.equal(mapper.hasPlatform('ROBOT1.0_B', { channelId: 'g2' }), false)
   assert.equal(mapper.hasNumeric(idB), false)
   assert.equal(mapper.toPlatform(idB), undefined)
   assert.equal(mapper.getMetadata(idB), undefined)
@@ -104,19 +104,20 @@ test('MessageIdMapper enforces maxSize with LRU eviction and refreshes recency o
 
 test('QQ reference aliases stay scoped to their bot, group and original cache entry', () => {
   const mapper = new MessageIdMapper({ maxSize: 2 })
+  const route = { platform: 'mock', selfId: 'bot', channelId: 'group' }
   const ref = 'REFIDX_42'
-  mapper.rememberQQReference(mapper.toNumeric('FIRST'), 'bot', 'group', ref)
-  assert.equal(mapper.resolveQQReference('bot', 'group', ref), 'FIRST')
-  assert.equal(mapper.resolveQQReference('other', 'group', ref), ref)
-  assert.equal(mapper.resolveQQReference('bot', 'other', ref), ref)
-  mapper.rememberQQReference(mapper.toNumeric('SECOND'), 'bot', 'group', ref)
+  mapper.rememberReference(mapper.toNumeric('FIRST', route), ref)
+  assert.equal(mapper.resolveReference(route, ref), 'FIRST')
+  assert.equal(mapper.resolveReference({ ...route, selfId: 'other' }, ref), ref)
+  assert.equal(mapper.resolveReference({ ...route, channelId: 'other' }, ref), ref)
+  mapper.rememberReference(mapper.toNumeric('SECOND', route), ref)
   mapper.toNumeric('THIRD')
-  assert.equal(mapper.resolveQQReference('bot', 'group', ref), 'SECOND')
+  assert.equal(mapper.resolveReference(route, ref), 'SECOND')
   mapper.toNumeric('FOURTH')
-  assert.equal(mapper.resolveQQReference('bot', 'group', ref), ref)
-  mapper.rememberQQReference(mapper.toNumeric('FIFTH'), 'bot', 'group', ref)
+  assert.equal(mapper.resolveReference(route, ref), ref)
+  mapper.rememberReference(mapper.toNumeric('FIFTH', route), ref)
   mapper.clear()
-  assert.equal(mapper.resolveQQReference('bot', 'group', ref), ref)
+  assert.equal(mapper.resolveReference(route, ref), ref)
 })
 
 test('MessageIdMapper wraps cleanly from INT32_MAX back to 1 while skipping occupied IDs', () => {

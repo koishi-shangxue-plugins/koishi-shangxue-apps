@@ -1,3 +1,4 @@
+import { createMockContext } from './context'
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { setImmediate } from 'node:timers/promises'
@@ -19,13 +20,11 @@ async function startService(options: Partial<Config> = {}) {
       return { clients }
     },
   } as any)
-  ctx.provide('database', {
-    async get(table) {
-      if (table === 'bindingchannel') return [{ aid: 42, channelId: 'GROUP' }]
-      if (table === 'binding') return [{ aid: 11, pid: 'MEMBER' }]
-      return []
-    },
-  } as any)
+  const mock = createMockContext()
+  mock.tables.channel.push({ id: 'GROUP', guildId: 'GROUP', platform: 'qq', assignee: '123456' })
+  mock.tables.bindingchannel.push({ aid: 42, channelId: 'GROUP' })
+  mock.tables.binding.push({ aid: 11, pid: 'MEMBER', platform: 'qq' })
+  ctx.provide('database', mock.database)
   const bot = {
     platform: 'qq', selfId: '123456',
     async sendMessage(channel, elements) {
@@ -56,7 +55,7 @@ async function startService(options: Partial<Config> = {}) {
       type: 'message', platform: bot.platform, selfId: bot.selfId, bot,
       channelId: 'GROUP', guildId: 'GROUP', userId: 'MEMBER', isDirect: false,
       messageId: 'ROBOT1.0_IN', elements: [h.at(bot.selfId), h.text(' 群号')],
-      event: { _data: { d: { author: { member_role: 'admin' } } } },
+      event: { member: { roles: [{ id: 'admin' }] } },
       stripped: { atSelf: true, content: '群号' },
     }, () => 'next')
     await setImmediate()
@@ -65,26 +64,26 @@ async function startService(options: Partial<Config> = {}) {
   return { config, service, receive, calls, frames }
 }
 
-test('old configs keep the original wire format, CQ literals, history and group operations', async t => {
+test('default mode uses numeric IDs and CQ literals, resolving legacy IDs for group operations', async t => {
   const { service, config, frames, receive, calls } = await startService()
   t.after(() => service.stop())
   assert.equal(config.overflowMode, false)
   assert.deepEqual(frames, [])
   const sent = await service.invoke('send_group_msg', { group_id: 42, message: '[CQ:face,id=1]' })
-  assert.equal(sent.message_id, 'ROBOT1.0_OUT')
+  assert.equal(typeof sent.message_id, 'number')
   await service.invoke('set_group_ban', { group_id: 42, user_id: 11, duration: 60 })
-  await service.invoke('set_group_add_request', { flag: 'flag', approve: true })
-  assert.deepEqual(calls, [['send', 'GROUP', 'text'], ['mute', '42', '11', 60]])
+  await assert.rejects(service.invoke('set_group_add_request', { flag: 'flag', approve: true }))
+  assert.deepEqual(calls, [['send', 'GROUP', 'text'], ['mute', 'GROUP', 'MEMBER', 60000]])
   assert.equal(await receive(), 'next')
-  assert.equal(frames[0].message_id, 'ROBOT1.0_IN')
+  assert.equal(typeof frames[0].message_id, 'number')
   const history = await service.invoke('get_group_msg_history', { group_id: 42 })
-  assert.equal(history.messages[0].message_id, 'ROBOT1.0_IN')
+  assert.equal(history.messages[0].message_id, frames[0].message_id)
 })
 
-test('Overflow mode shares mappings with history and still forwards OpenID commands by default', async t => {
+test('Overflow mode shares mappings with history and still forwards ID commands by default', async t => {
   const { service, config, frames, receive, calls } = await startService({ overflowMode: true })
   t.after(() => service.stop())
-  assert.equal(config.qqIdQueries, false)
+  assert.equal(config.idQueries, false)
   assert.equal(frames[0].meta_event_type, 'lifecycle')
   assert.equal(frames[0].sub_type, 'connect')
   const sent = await service.invoke('send_group_msg', { group_id: 42, message: '[CQ:face,id=1]' })
@@ -95,18 +94,18 @@ test('Overflow mode shares mappings with history and still forwards OpenID comma
   assert.equal(typeof frames[1].message_id, 'number')
   const history = await service.invoke('get_group_msg_history', { group_id: '42' })
   assert.equal(history.messages[0].message_id, frames[1].message_id)
-  assert.equal((await oneBotMessageToElements('[CQ:face,id=1]', {}))[0].type, 'text')
+  assert.equal((await oneBotMessageToElements('[CQ:face,id=1]', new Context()))[0].type, 'text')
   service.registerAction('custom', async () => 'ok')
   assert.equal(await service.invoke('custom'), 'ok')
 })
 
-test('OpenID queries require both the Overflow switch and explicit query opt-in', async t => {
-  const standard = await startService({ overflowMode: false, qqIdQueries: true })
+test('ID queries require explicit opt-in and work independently of Overflow', async t => {
+  const standard = await startService({ overflowMode: false, idQueries: true })
   t.after(() => standard.service.stop())
-  assert.equal(await standard.receive(), 'next')
-  const enabled = await startService({ overflowMode: true, qqIdQueries: true })
+  assert.match((await standard.receive()).attrs.content, /频道 ID：GROUP/)
+  const enabled = await startService({ overflowMode: true, idQueries: true })
   t.after(() => enabled.service.stop())
-  assert.match((await enabled.receive()).attrs.content, /群 OpenID：GROUP/)
+  assert.match((await enabled.receive()).attrs.content, /频道 ID：GROUP/)
   assert.equal(enabled.frames.length, 1)
   assert.deepEqual(enabled.service.getActions(), standard.service.getActions())
 })

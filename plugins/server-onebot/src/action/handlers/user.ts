@@ -1,136 +1,69 @@
-import { ActionHandler, ClientState, UserInfo, FriendInfo } from '../../types'
-import { logInfo, loggerError, loggerInfo } from '../../../src/index'
-import { BotFinder } from '../../bot-finder'
-import { Context, Universal } from 'koishi'
+import type { Context, Universal } from 'koishi'
+import { requireBot } from '../../bot-finder'
+import { logInfo } from '../../index'
+import { encodeStringId, normalizeSelfId, resolveIdentity } from '../../overflow/ids'
+import { defaultEntityCache } from '../../overflow/passive-reply-cache'
+import { defaultMessageIdMapper } from '../../overflow/message-id-mapper'
+import type { ActionHandler, FriendInfo, OneBotHandlerConfig } from '../../types'
 
-export function createUserHandlers(ctx: Context, config?: { selfId: string, selfname?: string, appName?: string }, botFinder?: BotFinder): Record<string, ActionHandler> {
-
-  const finder = botFinder || new BotFinder(ctx)
-  const defaultUserId = config?.selfId || parseInt(config.selfId)
-  const defaultNickname = config?.selfname
+export function createUserHandlers(ctx: Context, config?: OneBotHandlerConfig): Record<string, ActionHandler> {
+  const cache = config?.entityCache ?? defaultEntityCache
+  const mapper = config?.messageIdMapper ?? defaultMessageIdMapper
 
   return {
+    get_login_info: async (_, client) => ({
+      user_id: normalizeSelfId(config?.selfId || client.selfId),
+      nickname: config?.selfname || 'Bot of Koishi',
+    }),
 
-    get_login_info: async (params: {}, clientState: ClientState) => {
-      const bot = clientState?.selfId
-        ? ctx.bots.find(item => item.selfId === clientState.selfId)
-        : undefined
-      const userId = bot?.selfId || config?.selfId || defaultUserId
-      const nickname = bot?.user?.name || defaultNickname || 'Bot of Koishi'
-
+    get_stranger_info: async params => {
+      if (config?.selfId && String(params.user_id) === config.selfId) {
+        return { user_id: Number(config.selfId), nickname: config.selfname || 'Bot of Koishi', sex: 'unknown', age: 0 }
+      }
+      const route = await resolveIdentity(ctx, 'user', params.user_id)
+      const bot = requireBot(ctx, route)
+      let user: Universal.User
+      try {
+        user = await bot.getUser?.(route.rawId)
+      } catch (error) {
+        logInfo('Using cached user details: %s', error)
+      }
       return {
-        user_id: parseInt(String(userId), 10) || userId,
-        nickname,
+        user_id: Number(route.numeric),
+        nickname: user?.name || user?.nick || cache.getUser(route, route.rawId)?.nickname || route.numeric,
+        sex: 'unknown', age: 0,
       }
     },
 
-
-
-    get_stranger_info: async (params: {
-      user_id: string | number
-      no_cache?: boolean
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
+    get_friend_list: async () => {
+      const result: FriendInfo[] = []
+      for (const bot of ctx.bots) {
+        let friends: Universal.Friend[]
+        try {
+          friends = (await bot.getFriendList?.())?.data
+        } catch (error) {
+          logInfo('Friend list unavailable: %s', error)
+        }
+        for (const friend of friends || []) {
+          const user = friend.user ?? (friend as Universal.User & { userId?: string })
+          const id = user.id || ('userId' in user && String(user.userId))
+          if (!id) continue
+          const nickname = user.name || user.nick || ''
+          const user_id = await encodeStringId(id, ctx, { platform: bot.platform, selfId: bot.selfId })
+          result.push({ user_id, nickname, remark: friend.nick || nickname })
+        }
       }
-
-      try {
-        const user = await bot.getUser(params.user_id.toString())
-        return {
-          user_id: parseInt(user.id) || user.id,
-          nickname: user.name || user.nick || '',
-          sex: 'unknown',
-          age: 0,
-        } as UserInfo
-      } catch (error) {
-        throw new Error('User not found')
-      }
+      return result
     },
 
-
-    get_friend_list: async (params: {}, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      try {
-        const friends = await bot.getFriendList()
-        return (friends.data || []).map(friend => {
-          const friendId = 'id' in friend ? friend.id : ('userId' in friend ? friend.userId : '')
-          const friendName = 'name' in friend ? friend.name : ''
-          const friendNick = 'nick' in friend ? friend.nick : ''
-          return {
-            user_id: parseInt(String(friendId)) || friendId,
-            nickname: friendName || friendNick || '',
-            remark: friendName || friendNick || '',
-          } as FriendInfo
-        })
-      } catch (error) {
-        return []
-      }
-    },
-
-
-    delete_friend: async (params: {
-      user_id: string | number
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
+    set_friend_add_request: async params => {
+      const { bot, id } = mapper.resolveRequest(ctx, params.flag, 'friend')
+      await bot.handleFriendRequest(id, params.approve, params.remark)
       return {}
     },
-
-
-    set_friend_add_request: async (params: {
-      flag: string
-      approve: boolean
-      remark?: string
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      return {}
-    },
-
-
-    send_like: async (params: {
-      user_id: string | number
-      times?: number
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      return {}
-    },
-
-
-    get_unidirectional_friend_list: async (params: {}, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      return []
-    },
-
-
-    delete_unidirectional_friend: async (params: {
-      user_id: string | number
-    }, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      return {}
-    },
+    delete_friend: async () => ({}),
+    send_like: async () => ({}),
+    get_unidirectional_friend_list: async () => [],
+    delete_unidirectional_friend: async () => ({}),
   }
 }

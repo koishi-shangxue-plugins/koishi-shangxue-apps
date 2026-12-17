@@ -1,6 +1,6 @@
 import { Context, Schema } from 'koishi'
 import { OneBotService } from './server'
-import type { QQTextImageLayout } from './types'
+import type { TextImageLayout } from './types'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 
@@ -57,15 +57,15 @@ export interface Config {
   overflowMode?: boolean
   autoPassiveReply?: boolean
   passiveReplyTtl?: number
-  qqTextImageLayout?: QQTextImageLayout
-  qqIdQueries?: boolean
+  textImageLayout?: TextImageLayout
+  idQueries?: boolean
   statuscommand: boolean
   loggerinfo: boolean
 }
 
 export const Config: Schema<Config> = Schema.intersect([
   Schema.object({
-    selfId: Schema.string().description('机器人的账号 （`QQ号`）<br>用于转发给其他 OneBot 后端时显示。').pattern(/^(?:[1-9]\d{4,13})$/).required(),
+    selfId: Schema.string().description('OneBot 服务对外显示的数字账号<br>用于转发给其他 OneBot 后端时显示。').pattern(/^(?:[1-9]\d{4,13})$/).required(),
     selfname: Schema.string().description('机器人的名称<br>用于转发给其他 OneBot 后端时显示。').default('Bot of Koishi'),
     groupname: Schema.string().description('默认的群组名称<br>用于转发给其他 OneBot 后端时显示。').default('koishi-channel'),
     appName: Schema.string().description('OneBot 客户端名称<br>用于标识此 OneBot 实现的名称。<br>（部分后端会以此判断连接，请保持默认的伪造标识。）').default('Lagrange.OneBot'),
@@ -103,22 +103,16 @@ export const Config: Schema<Config> = Schema.intersect([
   ]),
 
   Schema.object({
-    overflowMode: Schema.boolean().default(false).description('启用 Overflow 适配。会为本实例所有平台映射数字消息 ID、解析 CQ 码，并调整查询和群管理行为。'),
-  }).description('Overflow 兼容设置'),
-  Schema.union([
-    Schema.object({
-      overflowMode: Schema.const(true).required(),
-      autoPassiveReply: Schema.boolean().default(true).description('未显式引用时，使用当前会话最近的消息回复。'),
-      passiveReplyTtl: Schema.number().min(1).max(300).default(290).description('回复上下文有效期（秒）。'),
-      qqTextImageLayout: Schema.union([
-        Schema.const('markdown' as const).description('优先保留图文顺序，Markdown 不可用时回落到富媒体'),
-        Schema.const('media' as const).description('富媒体，单图优先放在文字前'),
-        Schema.const('original' as const).description('保持原始元素顺序，不转换排版'),
-      ]).default('markdown').description('QQ 官方机器人图文排版'),
-      qqIdQueries: Schema.boolean().default(false).description('允许 QQ 群主和管理员使用「@机器人 群号」和「@机器人 @成员 查询」。这些指令不转发给后端，OpenID 在群内公开可见。'),
-    }),
-    Schema.object({ overflowMode: Schema.const(false) }),
-  ]),
+    overflowMode: Schema.boolean().default(false).description('解析字符串中的 CQ 码，并在正向 WebSocket 连接时发送生命周期事件。'),
+    autoPassiveReply: Schema.boolean().default(true).description('未显式引用时，使用同一账号、同一会话最近收到的消息作为回复上下文。'),
+    passiveReplyTtl: Schema.number().min(1).max(300).default(290).description('回复上下文有效期（秒）。'),
+    textImageLayout: Schema.union([
+      Schema.const('original' as const).description('保持原始元素顺序'),
+      Schema.const('media' as const).description('单图优先放在文字前'),
+      Schema.const('markdown' as const).description('编码器支持时使用 Markdown，失败时使用富媒体排版'),
+    ]).default('original').description('图文排版。Markdown 模式可能读取客户端指定的本地或远程图片。'),
+    idQueries: Schema.boolean().default(false).description('允许群主和管理员使用「@机器人 群号」和「@机器人 @成员 查询」。回复包含群内公开可见的原始 ID 和映射 ID。'),
+  }).description('消息转换'),
 
   Schema.object({
     heartbeat: Schema.object({
@@ -132,22 +126,19 @@ export const Config: Schema<Config> = Schema.intersect([
 
 export function apply(ctx: Context, config: Config) {
 
+  // Socket close callbacks may fire after Koishi has disposed the context.
+  const logger = ctx.logger
   logInfo = (message: any, ...args: any[]) => {
     if (config.loggerinfo) {
-      ctx.logger.info(message, ...args);
+      logger.info(message, ...args);
     }
   };
   loggerInfo = (message: any, ...args: any[]) => {
-    ctx.logger.info(message, ...args);
+    logger.info(message, ...args);
   };
   loggerError = (message: any, ...args: any[]) => {
-    ctx.logger.error(message, ...args);
+    logger.error(message, ...args);
   };
-
-
-  ctx.model.extend('binding', {
-    botselfid: 'string'
-  })
 
 
   const hasValidConfig = checkConfiguration(config)

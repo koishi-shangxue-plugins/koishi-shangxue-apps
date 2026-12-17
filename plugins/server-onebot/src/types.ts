@@ -91,7 +91,7 @@ export interface OneBotMessage {
   data: Record<string, any>
 }
 
-export type QQTextImageLayout = 'markdown' | 'media' | 'original'
+export type TextImageLayout = 'markdown' | 'media' | 'original'
 
 export interface OneBotHandlerConfig {
   overflowMode?: boolean
@@ -100,7 +100,7 @@ export interface OneBotHandlerConfig {
   groupname?: string
   appName?: string
   autoPassiveReply?: boolean
-  qqTextImageLayout?: QQTextImageLayout
+  textImageLayout?: TextImageLayout
   messageIdMapper?: import('./overflow/message-id-mapper').MessageIdMapper
   passiveReplyCache?: import('./overflow/passive-reply-cache').PassiveReplyCache
   entityCache?: import('./overflow/passive-reply-cache').EntityCache
@@ -108,34 +108,34 @@ export interface OneBotHandlerConfig {
 
 export interface OneBotMessageEvent extends OneBotEvent {
   type: 'message'
-  message_id: string
-  user_id: string
+  message_id: number
+  user_id: number
   message: OneBotMessage[]
   alt_message: string
   sender: {
-    user_id: string
+    user_id: number
     nickname: string
     card?: string
     role?: 'owner' | 'admin' | 'member'
   }
-  group_id?: string
+  group_id?: number
 }
 
 
 export interface OneBotNoticeEvent extends OneBotEvent {
   type: 'notice'
-  user_id: string
-  group_id?: string
-  operator_id?: string
+  user_id: number
+  group_id?: number
+  operator_id?: number
 }
 
 
 export interface OneBotRequestEvent extends OneBotEvent {
   type: 'request'
-  user_id: string
+  user_id: number
   comment: string
   flag: string
-  group_id?: string
+  group_id?: number
 }
 
 

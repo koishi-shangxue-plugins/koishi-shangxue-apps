@@ -1,3 +1,6 @@
+import type { Context } from 'koishi'
+import { requireBot } from '../bot-finder'
+import { conversationKey } from './ids'
 import { logInfo } from '../index'
 
 export const INT32_MIN_POSITIVE = 1
@@ -7,6 +10,7 @@ export const DEFAULT_MESSAGE_ID_CACHE_SIZE = 50000
 const CANONICAL_POSITIVE_INT32_RE = /^[1-9]\d{0,9}$/
 
 export interface MessageIdMetadata {
+  requestType?: 'group' | 'friend'
   channelId?: string
   guildId?: string
   userId?: string
@@ -34,7 +38,7 @@ export interface MessageIdEntry {
   platformId: string
   numericId: number
   meta?: MessageIdMetadata
-  qqReferenceKey?: string
+  referenceKey?: string
 }
 
 export interface MessageIdMapperOptions {
@@ -77,7 +81,7 @@ export class MessageIdMapper {
   private nextId: number
   private platformToEntry = new Map<string, MessageIdEntry>()
   private numericToEntry = new Map<number, MessageIdEntry>()
-  private qqReferences = new Map<string, MessageIdEntry>()
+  private references = new Map<string, MessageIdEntry>()
   private ephemeralSeq = 0
 
   constructor(options: MessageIdMapperOptions = {}) {
@@ -96,20 +100,21 @@ export class MessageIdMapper {
    * Maps a platform message ID string to a strictly positive `int32` number (`1` .. `2147483647`).
    *
    * - Existing mappings return the same numeric ID and refresh LRU recency.
-   * - Valid canonical positive int32 strings (e.g. from non-QQ adapters) reuse their numeric
+   * - Valid canonical positive int32 strings reuse their numeric
    *   value directly when it does not collide with another mapped platform ID.
-   * - Arbitrary strings (e.g. QQ official `ROBOT1.0_...`) or out-of-range numeric strings
+   * - Arbitrary strings or out-of-range numeric strings
    *   receive an incrementing int32 ID that wraps from `2147483647` back to `1`.
    */
-  toNumeric(platformId?: string | number | null, meta?: MessageIdMetadata): number {
+  toNumeric(platformId?: string | number | null, meta?: MessageIdMetadata, update = true): number {
     const normalized =
       platformId === undefined || platformId === null || String(platformId).trim() === ''
         ? `__ephemeral_${Date.now()}_${++this.ephemeralSeq}`
         : String(platformId)
 
-    const existing = this.platformToEntry.get(normalized)
+    const key = this.key(normalized, meta)
+    const existing = this.platformToEntry.get(key)
     if (existing) {
-      if (meta) {
+      if (meta && update) {
         existing.meta = existing.meta ? { ...existing.meta, ...meta } : { ...meta }
       }
       this.touch(existing)
@@ -120,7 +125,7 @@ export class MessageIdMapper {
     if (isCanonicalPositiveInt32String(normalized)) {
       const parsed = Number(normalized)
       const occupied = this.numericToEntry.get(parsed)
-      if (!occupied || occupied.platformId === normalized) {
+      if (!occupied) {
         numericId = parsed
       } else {
         numericId = this.allocateNextId()
@@ -131,20 +136,12 @@ export class MessageIdMapper {
 
     this.evictIfNeeded()
 
-    // Ensure target numeric slot is not pointing to a stale entry
-    const previousAtSlot = this.numericToEntry.get(numericId)
-    if (previousAtSlot) {
-      this.forgetQQReference(previousAtSlot)
-      this.platformToEntry.delete(previousAtSlot.platformId)
-      this.numericToEntry.delete(numericId)
-    }
-
     const entry: MessageIdEntry = {
       platformId: normalized,
       numericId,
       meta: meta ? { ...meta } : undefined,
     }
-    this.platformToEntry.set(normalized, entry)
+    this.platformToEntry.set(key, entry)
     this.numericToEntry.set(numericId, entry)
 
     logInfo('[onebot:msg-id] Mapped platformId=%s -> numericId=%d (cache=%d/%d)', normalized, numericId, this.size, this.maxSize)
@@ -199,9 +196,10 @@ export class MessageIdMapper {
         this.touch(byNumeric)
         return byNumeric
       }
+      return undefined
     }
 
-    const byPlatform = this.platformToEntry.get(String(id))
+    const byPlatform = this.platformToEntry.get(this.key(String(id)))
     if (byPlatform) {
       this.touch(byPlatform)
       return byPlatform
@@ -210,45 +208,48 @@ export class MessageIdMapper {
     return undefined
   }
 
-  /**
-   * Updates or attaches metadata to an existing entry without altering its numeric ID.
-   */
-  updateMetadata(id: number | string, meta: Partial<MessageIdMetadata>): void {
-    const entry = this.getEntry(id)
-    if (!entry) return
-    entry.meta = entry.meta ? { ...entry.meta, ...meta } : { ...meta }
+  private key(id: string, meta: MessageIdMetadata = {}) {
+    return conversationKey(meta, JSON.stringify([meta.requestType, id]))
   }
 
-  hasPlatform(platformId: string): boolean {
-    return this.platformToEntry.has(platformId)
+  hasPlatform(platformId: string, meta?: MessageIdMetadata): boolean {
+    return this.platformToEntry.has(this.key(platformId, meta))
   }
 
   hasNumeric(numericId: number): boolean {
     return this.numericToEntry.has(numericId)
   }
 
-  // adapter-qq can return only REFIDX_... after its short-lived reference cache expires.
-  // Keep the alias for exactly as long as the original OneBot message survives.
-  rememberQQReference(numericId: number, selfId: string, channelId: string, referenceId: string): void {
+  resolveRequest(ctx: Context, flag: string, type: 'friend' | 'group') {
+    const entry = this.getEntry(flag)
+    const meta = entry?.meta
+    if (meta?.requestType !== type || !meta.platform || !meta.selfId) {
+      throw new Error('Unknown or expired request flag')
+    }
+    const bot = requireBot(ctx, { platform: meta.platform, selfId: meta.selfId })
+    return { bot, id: entry.platformId }
+  }
+
+  rememberReference(numericId: number, referenceId: string): void {
     const entry = this.numericToEntry.get(numericId)
-    if (!entry || !selfId || !channelId || !referenceId?.startsWith('REFIDX_')) return
-    this.forgetQQReference(entry)
-    entry.qqReferenceKey = JSON.stringify([selfId, channelId, referenceId])
-    this.qqReferences.set(entry.qqReferenceKey, entry)
+    if (!entry || !referenceId) return
+    this.forgetReference(entry)
+    entry.referenceKey = this.key(referenceId, entry.meta)
+    this.references.set(entry.referenceKey, entry)
   }
 
-  resolveQQReference(selfId: string, channelId: string, id: string): string {
-    if (!id.startsWith('REFIDX_')) return id
-    return this.qqReferences.get(JSON.stringify([selfId, channelId, id]))?.platformId ?? id
+  resolveReference(meta: MessageIdMetadata, id: string): string {
+    const key = this.key(id, meta)
+    return this.platformToEntry.get(key)?.platformId ?? this.references.get(key)?.platformId ?? id
   }
 
-  private forgetQQReference(entry: MessageIdEntry): void {
-    const key = entry.qqReferenceKey
-    if (key && this.qqReferences.get(key) === entry) this.qqReferences.delete(key)
+  private forgetReference(entry: MessageIdEntry): void {
+    const key = entry.referenceKey
+    if (key && this.references.get(key) === entry) this.references.delete(key)
   }
 
   clear(): void {
-    this.qqReferences.clear()
+    this.references.clear()
     this.platformToEntry.clear()
     this.numericToEntry.clear()
     this.nextId = INT32_MIN_POSITIVE
@@ -289,8 +290,9 @@ export class MessageIdMapper {
   }
 
   private touch(entry: MessageIdEntry): void {
-    this.platformToEntry.delete(entry.platformId)
-    this.platformToEntry.set(entry.platformId, entry)
+    const key = this.key(entry.platformId, entry.meta)
+    this.platformToEntry.delete(key)
+    this.platformToEntry.set(key, entry)
     this.numericToEntry.delete(entry.numericId)
     this.numericToEntry.set(entry.numericId, entry)
   }
@@ -307,7 +309,7 @@ export class MessageIdMapper {
     const entry = this.platformToEntry.get(oldestKey)
     this.platformToEntry.delete(oldestKey)
     if (entry) {
-      this.forgetQQReference(entry)
+      this.forgetReference(entry)
       this.numericToEntry.delete(entry.numericId)
     }
     return entry

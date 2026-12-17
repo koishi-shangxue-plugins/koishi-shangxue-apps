@@ -1,15 +1,14 @@
 import {
   ActionHandler,
   ActionMiddleware,
-  ClientState,
   OneBotActionDispatcher,
   OneBotActionRequest,
   OneBotActionResponse,
   OneBotRequestContext,
   RegisterActionOptions,
 } from './types'
-import { sessionToOneBotEvent, createHeartbeatEvent, createLifecycleEvent, storeRecentSession } from './utils'
-import { sessionToOneBotEvent as toOverflowEvent } from './overflow/messages'
+import { createHeartbeatEvent, createLifecycleEvent } from './utils'
+import { sessionToOneBotEvent } from './overflow/messages'
 import { MessageIdMapper } from './overflow/message-id-mapper'
 import {
   DEFAULT_PASSIVE_REPLY_TTL_SECONDS,
@@ -22,7 +21,9 @@ import { WebSocketClient } from './network/websocket-client'
 import { Context, Service, Session } from 'koishi'
 import { Config } from './index'
 import { ActionRouter } from './action'
-import { handleQQIdQuery } from './overflow/qq-id-query'
+import { handleIdQuery } from './overflow/id-query'
+import { registerIdentityTables } from './overflow/ids'
+import { randomInt } from 'node:crypto'
 
 export class OneBotService extends Service implements OneBotActionDispatcher {
   private wsServer?: WebSocketServer
@@ -31,7 +32,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
   private isStarted = false
   private isDisposed = false
   private router: ActionRouter
-  private readonly overflow?: {
+  private readonly state: {
     messageIdMapper: MessageIdMapper
     passiveReplyCache: PassiveReplyCache
     entityCache: EntityCache
@@ -39,34 +40,33 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   constructor(ctx: Context, private serverConfig: Config) {
     super(ctx, 'onebot')
-    if (serverConfig.overflowMode === true) {
-      const ttl = serverConfig.passiveReplyTtl ?? DEFAULT_PASSIVE_REPLY_TTL_SECONDS
-      this.overflow = {
-        messageIdMapper: new MessageIdMapper(),
-        passiveReplyCache: new PassiveReplyCache({ ttlMs: ttl * 1000 }),
-        entityCache: new EntityCache(),
-      }
+    registerIdentityTables(ctx)
+    const ttl = serverConfig.passiveReplyTtl ?? DEFAULT_PASSIVE_REPLY_TTL_SECONDS
+    this.state = {
+      messageIdMapper: new MessageIdMapper({ initialId: randomInt(1, 0x80000000) }),
+      passiveReplyCache: new PassiveReplyCache({ ttlMs: ttl * 1000 }),
+      entityCache: new EntityCache(),
     }
     this.router = new ActionRouter(ctx, {
       selfId: serverConfig.selfId,
       selfname: serverConfig.selfname,
       groupname: serverConfig.groupname,
       appName: serverConfig.appName,
-      overflowMode: !!this.overflow,
+      overflowMode: !!serverConfig.overflowMode,
       autoPassiveReply: serverConfig.autoPassiveReply,
-      qqTextImageLayout: serverConfig.qqTextImageLayout,
-      ...this.overflow,
+      textImageLayout: serverConfig.textImageLayout,
+      ...this.state,
     })
   }
 
   async start() {
     if (this.isStarted || this.isDisposed) return
     this.isStarted = true
-    logInfo('Starting OneBot server with config: %o', this.serverConfig)
+    logInfo('Starting OneBot server for %s', this.serverConfig.selfId)
 
     if (this.serverConfig.enabledWs) {
       this.wsServer = new WebSocketServer(this.ctx, this, {
-        overflowMode: !!this.overflow,
+        overflowMode: !!this.serverConfig.overflowMode,
         path: this.serverConfig.path || '/onebotserver',
         token: this.serverConfig.token,
         selfId: this.serverConfig.selfId,
@@ -160,8 +160,8 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   private setupEventListeners() {
     this.ctx.middleware(async (session, next) => {
-      if (this.overflow && this.serverConfig.qqIdQueries === true) {
-        const reply = await handleQQIdQuery(session, this.ctx, this.overflow.entityCache)
+      if (this.serverConfig.idQueries === true) {
+        const reply = await handleIdQuery(session, this.ctx, this.state.entityCache)
         if (reply) return reply
       }
       void this.handleSessionEvent(session)
@@ -173,9 +173,9 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
       'guild-member-request',
       'message-deleted',
       'guild-member-added',
+      // Satori dispatches both aliases for a single removal.
       'guild-member-deleted',
     ]
-    if (this.overflow) eventTypes.push('guild-member-removed')
     for (const eventType of eventTypes) {
       this.ctx.on(eventType as keyof import('koishi').Events, (session: Session) => {
         void this.handleSessionEvent(session)
@@ -186,15 +186,12 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
   }
 
   private async convertSession(session: Session) {
-    if (!this.overflow) {
-      storeRecentSession(session)
-      return sessionToOneBotEvent(session, this.ctx, this.serverConfig.selfId)
-    }
-    if (session.type === 'message' || session.type === 'message-created') {
-      this.overflow.passiveReplyCache.record(session)
-    }
-    this.overflow.entityCache.recordSession(session)
-    return toOverflowEvent(session, this.ctx, this.serverConfig.selfId, this.overflow)
+    const entry = session.type === 'message' || session.type === 'message-created'
+      ? this.state.passiveReplyCache.record(session) : undefined
+    this.state.entityCache.recordSession(session)
+    const event = await sessionToOneBotEvent(session, this.ctx, this.serverConfig.selfId, this.state)
+    if (entry) entry.event = event
+    return event
   }
 
   private async handleSessionEvent(session: Session) {
@@ -214,9 +211,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
   }
 
   private handleBotStatusChange(bot: any) {
-    if (bot.platform === 'onebot') return
-    const selfId = this.overflow ? this.serverConfig.selfId : bot.selfId
-    this.broadcastEvent(createLifecycleEvent(selfId, bot.platform, 'connect'))
+    this.broadcastEvent(createLifecycleEvent(this.serverConfig.selfId, bot.platform, 'connect'))
   }
 
   private broadcastEvent(event: any) {

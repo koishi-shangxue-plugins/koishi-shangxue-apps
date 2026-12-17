@@ -45,25 +45,27 @@ test('PassiveReplyCache caches latest group and private sessions and indexes by 
   cache.record(privateSession, t0 + 2000)
 
   // Latest group session is groupSession2
-  const latestGroup = cache.getLatestGroup('GROUP_OPENID_1', t0 + 5000)
+  const latestGroup = cache.getLatest(groupSession1, t0 + 5000)
   assert.equal(latestGroup?.messageId, 'ROBOT1.0_msg_2')
   assert.equal(latestGroup?.session, groupSession2)
 
   // Earlier messageId is still retrievable via getByMessageId
-  const byMsg1 = cache.getByMessageId('ROBOT1.0_msg_1', t0 + 5000)
+  const byMsg1 = cache.getByMessageId(groupSession1, 'ROBOT1.0_msg_1', t0 + 5000)
   assert.equal(byMsg1?.session, groupSession1)
 
-  // Private lookup works with or without `private:` prefix
-  const latestDmRaw = cache.getLatestPrivate('USER_OPENID_PRIVATE', t0 + 5000)
-  const latestDmPrefixed = cache.getLatestPrivate('private:USER_OPENID_PRIVATE', t0 + 5000)
+  // Private sessions are isolated by adapter.
+  const latestDmRaw = cache.getLatest(privateSession, t0 + 5000)
+  const otherPlatform = cache.getLatest({ ...privateSession, platform: 'other' }, t0 + 5000)
   assert.equal(latestDmRaw?.session, privateSession)
-  assert.equal(latestDmPrefixed?.session, privateSession)
+  assert.equal(otherPlatform, undefined)
 })
 
 test('PassiveReplyCache expires entries strictly at TTL boundary and supports cleanup()', () => {
   const ttlMs = 5000
   const cache = new PassiveReplyCache({ ttlMs })
   const t0 = 1_700_000_000_000
+  const group = { platform: 'qq', selfId: '102030405', channelId: 'GROUP_A' }
+  const dm = { ...group, channelId: 'USER_B', userId: 'USER_B', isDirect: true }
 
   cache.record({
     type: 'message',
@@ -87,14 +89,14 @@ test('PassiveReplyCache expires entries strictly at TTL boundary and supports cl
   }, t0 + 3000)
 
   // Just before TTL (t0 + 4999) -> still valid
-  assert.equal(cache.getLatestGroup('GROUP_A', t0 + 4999)?.messageId, 'ROBOT1.0_expiring')
-  assert.equal(cache.getByMessageId('ROBOT1.0_expiring', t0 + 4999)?.messageId, 'ROBOT1.0_expiring')
+  assert.equal(cache.getLatest(group, t0 + 4999)?.messageId, 'ROBOT1.0_expiring')
+  assert.equal(cache.getByMessageId(group, 'ROBOT1.0_expiring', t0 + 4999)?.messageId, 'ROBOT1.0_expiring')
 
   // At exact TTL (t0 + 5000) -> GROUP_A expired, USER_B still valid
-  assert.equal(cache.getLatestGroup('GROUP_A', t0 + 5000), undefined)
-  assert.equal(cache.getByMessageId('ROBOT1.0_expiring', t0 + 5000), undefined)
+  assert.equal(cache.getLatest(group, t0 + 5000), undefined)
+  assert.equal(cache.getByMessageId(group, 'ROBOT1.0_expiring', t0 + 5000), undefined)
   assert.equal(cache.groupSize, 0)
-  assert.equal(cache.getLatestPrivate('USER_B', t0 + 5000)?.messageId, 'ROBOT1.0_fresh')
+  assert.equal(cache.getLatest(dm, t0 + 5000)?.messageId, 'ROBOT1.0_fresh')
 
   // After USER_B expires too -> cleanup removes remaining stale entries
   const removed = cache.cleanup(t0 + 9000)

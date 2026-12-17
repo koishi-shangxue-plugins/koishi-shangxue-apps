@@ -1,31 +1,38 @@
 import { ActionHandler, ClientState, OneBotHandlerConfig, VersionInfo, StatusInfo } from '../../types'
-import { logInfo, loggerError, loggerInfo } from '../../../src/index'
-import { BotFinder } from '../../bot-finder'
+import { loggerError } from '../../index'
 import { Context, Universal } from 'koishi'
 
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
-import * as standard from '../../utils'
-import * as overflowIds from '../../overflow/ids'
-import { sessionToOneBotEvent as toOverflowEvent } from '../../overflow/messages'
+import { conversationKey, resolveIdentity } from '../../overflow/ids'
 import { defaultPassiveReplyCache } from '../../overflow/passive-reply-cache'
+import { sessionToOneBotEvent } from '../../overflow/messages'
 
-export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig, botFinder?: BotFinder): Record<string, ActionHandler> {
+export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig): Record<string, ActionHandler> {
+  const cache = config?.passiveReplyCache ?? defaultPassiveReplyCache
 
-  const overflow = config?.overflowMode === true
-  const finder = botFinder || new BotFinder(ctx, overflow)
-  const { encodeChannelId, encodeStringId } = overflow ? overflowIds : standard
-  const getRecentSessions = () => overflow
-    ? (config.passiveReplyCache ?? defaultPassiveReplyCache).getRecentSessions()
-    : standard.getRecentSessions()
-  const convertSession = (session: any) => overflow
-    ? toOverflowEvent(session, ctx, config.selfId, config)
-    : standard.sessionToOneBotEvent(session, ctx, config?.selfId)
-
+  async function history(kind: 'channel' | 'user', id: number | string) {
+    const target = await resolveIdentity(ctx, kind, id)
+    const key = conversationKey({ ...target, userId: target.rawId, isDirect: kind === 'user' })
+    const messages = []
+    for (const entry of cache.getRecentSessions()) {
+      if (conversationKey(entry) !== key) continue
+      const event = entry.event ?? await sessionToOneBotEvent(entry.session, ctx, config?.selfId, config)
+      if (!event) continue
+      if (kind === 'channel' && config?.groupname) {
+        messages.push({ ...event, group_name: config.groupname })
+      } else {
+        messages.push(event)
+      }
+    }
+    return { messages: messages.sort((a, b) => b.time - a.time) }
+  }
 
   let packageInfo: { name?: string; version?: string } = {}
   try {
-    const packagePath = resolve(__dirname, '../../../package.json')
+    const packagePath = ['..', '../../..', '../../../../..']
+      .map(path => resolve(__dirname, path, 'package.json'))
+      .find(path => existsSync(path))
     const packageContent = readFileSync(packagePath, 'utf-8')
     packageInfo = JSON.parse(packageContent)
   } catch (error) {
@@ -46,14 +53,9 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
 
 
     get_status: async (params: {}, clientState: ClientState) => {
-      const bot = await finder.findBot(params, clientState).catch(error => {
-        if (!overflow) throw error
-        return ctx.bots[0] || null
-      })
-
+      const online = ctx.bots.some(bot => bot.status === Universal.Status.ONLINE)
       return {
-        online: bot ? bot.status === Universal.Status.ONLINE : false,
-        good: bot ? bot.status === Universal.Status.ONLINE : false,
+        online, good: online,
         stat: {
           packet_received: 0,
           packet_sent: 0,
@@ -208,19 +210,6 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
     get_guild_service_profile: async (params: {}, clientState: ClientState) => {
 
       throw new Error('Unknown action: get_guild_service_profile')
-    },
-
-
-    mark_msg_as_read: async (params: {
-      message_id: string | number
-    }, clientState: ClientState) => {
-      if (overflow) return {}
-      const bot = await finder.findBot(params, clientState)
-      if (!bot) {
-        throw new Error('Bot not found')
-      }
-
-      return {}
     },
 
 
@@ -385,123 +374,7 @@ export function createSystemHandlers(ctx: Context, config?: OneBotHandlerConfig,
     },
 
 
-    get_group_msg_history: async (params: {
-      message_seq?: number
-      group_id: string | number
-    }, clientState: ClientState) => {
-      const recentSessions = getRecentSessions()
-      const messages = []
-
-
-      let targetEncodedGroupId = null
-      try {
-
-        if (overflow && overflowIds.toSafeNumericId(params.group_id) > 0) {
-          targetEncodedGroupId = Number(params.group_id)
-        } else if (typeof params.group_id === 'number') {
-          targetEncodedGroupId = params.group_id
-        } else {
-
-          targetEncodedGroupId = await encodeChannelId(params.group_id.toString(), ctx)
-        }
-      } catch (error) {
-        loggerError('Error encoding group_id:', error)
-      }
-
-
-      for (const sessionData of recentSessions) {
-        const session = sessionData.session
-
-        if (!session.isDirect && (session.guildId || session.channelId)) {
-          const groupId = session.guildId || session.channelId
-          try {
-
-            const encodedGroupId = await encodeChannelId(groupId, ctx)
-
-
-            if (encodedGroupId && targetEncodedGroupId && encodedGroupId === targetEncodedGroupId) {
-              const oneBotEvent = await convertSession(session)
-              if (oneBotEvent) {
-
-                if (oneBotEvent.message_type === 'group') {
-
-                  if (!oneBotEvent.group_name && config?.groupname) {
-                    oneBotEvent.group_name = config.groupname
-                  }
-                  messages.push(oneBotEvent)
-                }
-              }
-            }
-          } catch (error) {
-            loggerError('Error processing group session:', error)
-          }
-        }
-      }
-
-
-      messages.sort((a, b) => b.time - a.time)
-
-      return {
-        messages
-      }
-    },
-
-
-    get_friend_msg_history: async (params: {
-      user_id: string | number
-      message_seq?: number
-    }, clientState: ClientState) => {
-      const recentSessions = getRecentSessions()
-      const messages = []
-
-
-      let targetEncodedUserId = null
-      try {
-
-        if (overflow && overflowIds.toSafeNumericId(params.user_id) > 0) {
-          targetEncodedUserId = Number(params.user_id)
-        } else if (typeof params.user_id === 'number') {
-          targetEncodedUserId = params.user_id
-        } else {
-
-          targetEncodedUserId = await encodeStringId(params.user_id.toString(), ctx)
-        }
-      } catch (error) {
-        loggerError('Error encoding user_id:', error)
-      }
-
-
-      for (const sessionData of recentSessions) {
-        const session = sessionData.session
-
-        if (session.isDirect && session.userId) {
-          try {
-
-            const encodedUserId = await encodeStringId(session.userId, ctx)
-
-
-            if (encodedUserId && targetEncodedUserId && encodedUserId === targetEncodedUserId) {
-              const oneBotEvent = await convertSession(session)
-              if (oneBotEvent) {
-
-                if (oneBotEvent.message_type === 'private') {
-                  messages.push(oneBotEvent)
-                }
-              }
-            }
-          } catch (error) {
-            loggerError('Error processing private session:', error)
-          }
-        }
-      }
-
-
-      messages.sort((a, b) => b.time - a.time)
-
-      return {
-        messages
-      }
-    },
-
+    get_group_msg_history: params => history('channel', params.group_id),
+    get_friend_msg_history: params => history('user', params.user_id),
   }
 }

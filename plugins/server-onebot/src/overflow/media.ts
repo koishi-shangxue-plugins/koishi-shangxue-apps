@@ -35,7 +35,7 @@ function windowsPathToFileUrl(winPath: string): string {
 
 /**
  * Normalizes OneBot media `file` / `url` values (`base64://`, `data:`, `http(s)://`, `file://`, or local paths)
- * into a URL format understood by Koishi & `@satorijs/adapter-qq`.
+ * into a URL format understood by Satori.
  */
 export function normalizeMediaUrl(
   rawUrl: string | undefined | null,
@@ -96,11 +96,11 @@ export function normalizeMediaUrl(
   return trimmed
 }
 
-const QQ_MARKDOWN_IMAGE_MAX_BYTES = 10 * 1024 * 1024
-const QQ_MARKDOWN_ESCAPE_RE = /([\\`*_[\]~(#!>-])/g
+const MARKDOWN_IMAGE_MAX_BYTES = 10 * 1024 * 1024
+const MARKDOWN_ESCAPE_RE = /([\\`*_[\]~(#!>-])/g
 
-export function escapeQQMarkdown(val: string): string {
-  return val.replace(QQ_MARKDOWN_ESCAPE_RE, '\\$&')
+export function escapeMarkdown(val: string): string {
+  return val.replace(MARKDOWN_ESCAPE_RE, '\\$&')
 }
 
 export function detectImageMimeFromBuffer(bytes: Buffer): string | null {
@@ -137,25 +137,14 @@ export function detectImageMimeFromBuffer(bytes: Buffer): string | null {
   return null
 }
 
-/**
- * Checks whether the target QQ bot's `MessageEncoder` supports `koishi-plugin-adapter-qq-crack`'s
- * `<markdown>` + `data:image/...;base64,...` (`/v2/media-images`) rendering.
- * Standard `@satorijs/adapter-qq` ignores `<markdown>` elements and would otherwise emit
- * raw escaped text split across multiple messages.
- */
-export function supportsQQMarkdownImageAdapter(bot: any): boolean {
-  if (!bot || bot.platform !== 'qq') return false
-  const encoderProto = bot.constructor?.MessageEncoder?.prototype
-  if (encoderProto) {
-    return typeof encoderProto.renderMarkdownDataImages === 'function'
-      || typeof encoderProto.appendMarkdown === 'function'
-  }
-  return true
+export function supportsMarkdownImageAdapter(bot: any): boolean {
+  const encoder = bot?.constructor?.MessageEncoder?.prototype
+  return typeof encoder?.renderMarkdownDataImages === 'function'
 }
 
 /**
  * Resolves a `data:image/...`, `file://...`, or `http(s)://...` image source into a clean
- * `data:image/<mime>;base64,...` URI compatible with `adapter-qq-crack`'s `/v2/media-images` uploader.
+ * `data:image/<mime>;base64,...` URI.
  */
 export async function resolveImageToDataUri(src: string, ctx?: any): Promise<string | null> {
   if (typeof src !== 'string') return null
@@ -166,9 +155,9 @@ export async function resolveImageToDataUri(src: string, ctx?: any): Promise<str
   if (dataMatch) {
     const cleanedB64 = dataMatch[1].replace(/\s+/g, '')
     if (!cleanedB64 || !/^[A-Za-z0-9+/=]+$/.test(cleanedB64)) return null
-    if (cleanedB64.length > Math.ceil(QQ_MARKDOWN_IMAGE_MAX_BYTES / 3) * 4) return null
+    if (cleanedB64.length > Math.ceil(MARKDOWN_IMAGE_MAX_BYTES / 3) * 4) return null
     const bytes = Buffer.from(cleanedB64, 'base64')
-    if (bytes.length === 0 || bytes.length > QQ_MARKDOWN_IMAGE_MAX_BYTES) return null
+    if (bytes.length === 0 || bytes.length > MARKDOWN_IMAGE_MAX_BYTES) return null
     const mime = detectImageMimeFromBuffer(bytes)
     if (!mime) return null
     return `data:${mime};base64,${cleanedB64}`
@@ -194,39 +183,31 @@ export async function resolveImageToDataUri(src: string, ctx?: any): Promise<str
         })
         if (!response.ok) return null
         const contentLength = Number(response.headers.get('content-length') || 0)
-        if (contentLength > QQ_MARKDOWN_IMAGE_MAX_BYTES) return null
+        if (contentLength > MARKDOWN_IMAGE_MAX_BYTES) return null
         bytes = Buffer.from(await response.arrayBuffer())
       }
     }
   } catch (error) {
     logInfo(
-      '[onebot:qq-markdown] Failed to read image source for Markdown conversion (%s): %s',
+      '[onebot:markdown] Failed to read image source for Markdown conversion (%s): %s',
       trimmed.slice(0, 120),
       error instanceof Error ? error.message : String(error),
     )
     return null
   }
 
-  if (!bytes || bytes.length === 0 || bytes.length > QQ_MARKDOWN_IMAGE_MAX_BYTES) {
+  if (!bytes || bytes.length === 0 || bytes.length > MARKDOWN_IMAGE_MAX_BYTES) {
     return null
   }
   const mime = detectImageMimeFromBuffer(bytes)
   if (!mime) {
-    logInfo('[onebot:qq-markdown] Unsupported image format for QQ Markdown upload (%s)', trimmed.slice(0, 120))
+    logInfo('[onebot:markdown] Unsupported image format for Markdown upload (%s)', trimmed.slice(0, 120))
     return null
   }
   return `data:${mime};base64,${bytes.toString('base64')}`
 }
 
-/**
- * Determines whether a mixed text+image message on `platform === 'qq'` requires native Markdown
- * to preserve the plugin's original element order in a single bubble:
- * - Single-image `[quote?, img, text...]` (image BEFORE text) is already rendered in exact order
- *   by QQ's native `msg_type: 7` (MEDIA) bubble, so it returns `false`.
- * - Text BEFORE image (e.g. `[text, img]`, `[text, img, text]`) or multi-image mixed with text
- *   cannot be rendered in original order by `msg_type: 7`, so it returns `true`.
- */
-export function shouldUseQQMarkdownLayout(elements: any[]): boolean {
+export function shouldUseMarkdownLayout(elements: any[]): boolean {
   if (!Array.isArray(elements) || elements.length < 2) return false
 
   let imageCount = 0
@@ -251,11 +232,6 @@ export function shouldUseQQMarkdownLayout(elements: any[]): boolean {
           sawInlineBeforeImage = true
         }
       }
-    } else if (type === 'at') {
-      hasNonEmptyInline = true
-      if (imageCount === 0) {
-        sawInlineBeforeImage = true
-      }
     } else if (type === 'br') {
       continue
     } else {
@@ -271,14 +247,14 @@ export function shouldUseQQMarkdownLayout(elements: any[]): boolean {
 /**
  * Converts a mixed text+image element array into `[...controlElements, h('markdown', children)]`
  * preserving the exact original element order, with images resolved to `data:image/...;base64,...`
- * URIs so `adapter-qq-crack` uploads them via `/v2/media-images` into a single `msg_type: 2` bubble.
+ * URIs.
  * Returns `null` if conversion is unnecessary or any image cannot be resolved.
  */
-export async function buildQQMarkdownTextImageElements(
+export async function buildMarkdownTextImageElements(
   elements: any[],
   ctx?: any,
 ): Promise<any[] | null> {
-  if (!shouldUseQQMarkdownLayout(elements)) return null
+  if (!shouldUseMarkdownLayout(elements)) return null
 
   const controlElements: any[] = []
   const mdChildren: h[] = []
@@ -295,7 +271,7 @@ export async function buildQQMarkdownTextImageElements(
     if (type === 'text') {
       const normalized = String(el.attrs?.content ?? '').replace(/\r\n?/g, '\n')
       if (!normalized) continue
-      const escaped = escapeQQMarkdown(normalized)
+      const escaped = escapeMarkdown(normalized)
       if (lastWasImage && pendingText.length === 0 && !escaped.startsWith('\n')) {
         pendingText += '\n'
       }
@@ -306,19 +282,6 @@ export async function buildQQMarkdownTextImageElements(
 
     if (type === 'br') {
       pendingText += '\n'
-      lastWasImage = false
-      continue
-    }
-
-    if (type === 'at') {
-      const mention = el.attrs?.type === 'all'
-        ? '@everyone'
-        : (el.attrs?.id ? `<@${el.attrs.id}>` : '')
-      if (!mention) continue
-      if (lastWasImage && pendingText.length === 0) {
-        pendingText += '\n'
-      }
-      pendingText += mention
       lastWasImage = false
       continue
     }
@@ -353,14 +316,7 @@ export async function buildQQMarkdownTextImageElements(
   return [...controlElements, h('markdown', mdChildren)]
 }
 
-/**
- * Both `@satorijs/adapter-qq` and `koishi-plugin-adapter-qq-crack` use an image-before-text
- * (`先图后文`) `QQMessageEncoder`: visiting an `<img>` flushes any preceding text as a separate
- * message. For single-image + text messages on `platform === 'qq'`, placing the image before
- * text (while preserving leading `quote`/`passive` control elements) lets QQ send both media
- * and text together in one single `msg_type: 7` message bubble.
- */
-export function normalizeQQMediaTextElements(elements: any[]): any[] {
+export function normalizeMediaTextElements(elements: any[]): any[] {
   if (!Array.isArray(elements) || elements.length < 2) return elements
 
   const controlElements: any[] = []

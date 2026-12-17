@@ -1,73 +1,158 @@
-import { loggerError } from '../index'
+import { createHash } from 'node:crypto'
+import type { Context } from 'koishi'
+import { BotScope, legacyTarget, registerLegacyTables, sameBot } from '../bot-finder'
 
-const PURE_NON_NEGATIVE_INT_RE = /^\d+$/
-const CANONICAL_POSITIVE_INT_RE = /^[1-9]\d{0,15}$/
-const FALLBACK_ID_START = 1_000_000_000
-const FALLBACK_MAP_MAX_SIZE = 50000
+export interface Route extends BotScope {
+  channelId?: string
+  guildId?: string
+  userId?: string
+  isDirect?: boolean
+}
 
-/**
- * Small bounded bidirectional fallback ID table used only when a non-numeric string ID
- * (such as an unbound QQ OpenID) cannot be found in Koishi's `binding` / `bindingchannel` tables.
- */
-class FallbackNumericIdMap {
-  private strToNum = new Map<string, number>()
-  private numToStr = new Map<number, string>()
-  private nextId = FALLBACK_ID_START
+type Kind = 'user' | 'channel'
 
-  encode(str: string): number {
-    const existing = this.strToNum.get(str)
-    if (existing !== undefined) {
-      this.touch(str, existing)
-      return existing
-    }
-    while (this.numToStr.has(this.nextId)) {
-      this.nextId++
-    }
-    const id = this.nextId++
-    if (this.strToNum.size >= FALLBACK_MAP_MAX_SIZE) {
-      const oldestKey = this.strToNum.keys().next().value as string | undefined
-      if (oldestKey !== undefined) {
-        const oldestNum = this.strToNum.get(oldestKey)
-        this.strToNum.delete(oldestKey)
-        if (oldestNum !== undefined) this.numToStr.delete(oldestNum)
-      }
-    }
-    this.strToNum.set(str, id)
-    this.numToStr.set(id, str)
-    return id
-  }
+export interface Identity extends BotScope {
+  key: string
+  numeric: string
+  kind: Kind
+  rawId: string
+  channelId: string
+  guildId: string
+}
 
-  decode(num: number): string | undefined {
-    const str = this.numToStr.get(num)
-    if (str !== undefined) {
-      this.touch(str, num)
-    }
-    return str
-  }
-
-  clear(): void {
-    this.strToNum.clear()
-    this.numToStr.clear()
-    this.nextId = FALLBACK_ID_START
-  }
-
-  private touch(str: string, num: number): void {
-    this.strToNum.delete(str)
-    this.strToNum.set(str, num)
-    this.numToStr.delete(num)
-    this.numToStr.set(num, str)
+declare module 'koishi' {
+  interface Tables {
+    onebot_identity: Identity
   }
 }
 
-const fallbackUserIdMap = new FallbackNumericIdMap()
-const fallbackChannelIdMap = new FallbackNumericIdMap()
-const channelEncodeInflight = new Map<string, Promise<number>>()
-let channelCreateChain: Promise<void> = Promise.resolve()
+// Keep the new range above both legacy unsigned IDs and configured 5–14 digit logins.
+// Decimal strings avoid driver-specific integer widths. Only JSON uses numbers.
+const ID_BASE = 100_000_000_000_000
 
-/**
- * Strictly converts a string or number to a non-negative safe integer (`int64` JSON safe range).
- * Unlike `parseInt`, strings with trailing non-digits (e.g. hex OpenIDs like `"9A8B..."`) are rejected.
- */
+export function registerIdentityTables(ctx: Context) {
+  registerLegacyTables(ctx)
+  ctx.model.extend('onebot_identity', {
+    key: 'string(64)',
+    numeric: 'string(16)',
+    kind: 'string(8)',
+    platform: 'text',
+    selfId: 'text',
+    rawId: 'text',
+    channelId: 'text',
+    guildId: 'text',
+  }, { primary: 'key', unique: ['numeric'] })
+}
+
+export function conversationKey(route: Partial<Route>, messageId?: string) {
+  const { platform, selfId, isDirect, userId, channelId, guildId } = route
+  const channel = channelId || (isDirect ? '' : guildId)
+  const parent = isDirect ? userId : guildId || channel
+  return JSON.stringify([platform, selfId, !!isDirect, parent, channel, messageId])
+}
+
+export function userKey(scope: BotScope, id: string) {
+  return JSON.stringify([scope.platform, scope.selfId, id])
+}
+
+function getScope(ctx: Context, scope?: Route): Route {
+  if (scope?.platform && scope.selfId) return scope
+  const bots = ctx.bots.filter(bot => !scope?.platform || bot.platform === scope.platform)
+  if (bots.length !== 1) throw new Error('A unique adapter account is required')
+  return { ...scope, platform: bots[0].platform, selfId: bots[0].selfId }
+}
+
+// Coalesce identical first writes locally. The database also protects independent processes.
+const pending = new WeakMap<Context, Map<string, Promise<number>>>()
+
+async function encode(kind: Kind, rawId: string, ctx: Context, route?: Route): Promise<number> {
+  if (rawId == null || rawId === '') return 0
+  rawId = String(rawId)
+  const { platform, selfId, guildId, channelId, userId, isDirect } = getScope(ctx, route)
+  const direct = kind === 'user' && isDirect && userId === rawId
+  const channel = kind === 'channel' ? rawId : direct ? channelId || '' : ''
+  const guild = kind === 'channel' || direct ? guildId || '' : ''
+  const tuple = [kind, platform, selfId, kind === 'channel' ? guild || rawId : '', rawId]
+  const key = createHash('sha256').update(JSON.stringify(tuple)).digest('hex')
+  let operations = pending.get(ctx)
+  if (!operations) {
+    operations = new Map()
+    pending.set(ctx, operations)
+  }
+  const operationKey = JSON.stringify([key, channel, guild])
+  const current = operations.get(operationKey)
+  if (current) return current
+  const work = persist(ctx, { key, kind, platform, selfId, rawId, channelId: channel, guildId: guild })
+  operations.set(operationKey, work)
+  try {
+    return await work
+  } finally {
+    operations.delete(operationKey)
+  }
+}
+
+async function persist(ctx: Context, identity: Omit<Identity, 'numeric'>) {
+  const { key, kind, rawId, channelId, guildId } = identity
+  const db = ctx.database
+  let [row] = await db.get('onebot_identity', { key })
+
+  // The two unique indexes arbitrate concurrent inserts, including across processes.
+  for (let attempt = 0; !row && attempt < 16; attempt++) {
+    const digest = attempt ? createHash('sha256').update(key + ':' + attempt).digest('hex') : key
+    const numeric = String(ID_BASE + Number.parseInt(digest.slice(0, 12), 16))
+    try {
+      await db.create('onebot_identity', { ...identity, numeric })
+      return Number(numeric)
+    } catch (error) {
+      row = (await db.get('onebot_identity', { key }))[0]
+      if (!row && !(await db.get('onebot_identity', { numeric })).length) throw error
+    }
+  }
+  if (!row || row.kind !== kind || row.rawId !== rawId || !sameBot(row, identity)
+    || (kind === 'channel' && (row.guildId || rawId) !== (guildId || rawId))) {
+    throw new Error('OneBot identity collision')
+  }
+  // Group activity and mentions must never erase the last known direct channel.
+  if (kind === 'user' && channelId && (row.channelId !== channelId || row.guildId !== guildId)) {
+    await db.set('onebot_identity', { key }, { channelId, guildId })
+  }
+  return Number(row.numeric)
+}
+
+export function encodeStringId(id: string, ctx: Context, route?: Route) {
+  return encode('user', id, ctx, route)
+}
+
+export function encodeChannelId(id: string, ctx: Context, route?: Route) {
+  return encode('channel', id, ctx, route)
+}
+
+export async function resolveIdentity(ctx: Context, kind: Kind, id: number | string, scope?: BotScope): Promise<Identity> {
+  if (!/^[1-9]\d*$/.test(String(id)) || !Number.isSafeInteger(Number(id))) {
+    throw new Error('Invalid OneBot ' + kind + ' ID')
+  }
+  const numeric = String(id)
+  let row: Identity
+  if (Number(id) < ID_BASE) {
+    row = { ...await legacyTarget(ctx, kind, Number(id)), numeric, kind, key: '' }
+  } else {
+    row = (await ctx.database.get('onebot_identity', { numeric }))[0]
+  }
+  if (!row || row.kind !== kind) throw new Error('Unknown OneBot ' + kind + ' ID')
+  if (scope && !sameBot(row, scope)) throw new Error('ID belongs to a different adapter account')
+  return row
+}
+
+export async function decodeStringId(id: number | string, ctx: Context, scope?: BotScope) {
+  return (await resolveIdentity(ctx, 'user', id, scope)).rawId
+}
+
+export async function decodeChannelId(id: number | string, ctx: Context) {
+  return (await resolveIdentity(ctx, 'channel', id)).rawId
+}
+
+const PURE_NON_NEGATIVE_INT_RE = /^\d+$/
+
 export function toSafeNumericId(value: string | number | null | undefined, fallback = 0): number {
   if (typeof value === 'number') {
     return Number.isSafeInteger(value) && value >= 0 ? value : fallback
@@ -99,203 +184,4 @@ export function normalizeSelfId(selfId?: string | number | null): number {
     hash = ((hash * 31) + str.charCodeAt(i)) >>> 0
   }
   return 100_000_000 + (hash % 899_999_999)
-}
-
-export async function encodeStringId(stringId: string, ctx: any): Promise<number> {
-  if (stringId === undefined || stringId === null || String(stringId).trim() === '') {
-    return 0
-  }
-  const normalized = String(stringId)
-
-  if (ctx?.database && typeof ctx.database.get === 'function') {
-    try {
-      const bindings = await ctx.database.get('binding', {
-        pid: normalized,
-      })
-
-      if (bindings.length > 0 && bindings[0].aid !== undefined && bindings[0].aid !== null) {
-        const aid = toSafeNumericId(bindings[0].aid, -1)
-        if (aid > 0) return aid
-      }
-    } catch (error) {
-      loggerError('Error in encodeStringId:', error)
-    }
-  }
-
-  if (CANONICAL_POSITIVE_INT_RE.test(normalized)) {
-    const parsed = Number(normalized)
-    if (Number.isSafeInteger(parsed) && parsed > 0) {
-      return parsed
-    }
-  }
-
-  return fallbackUserIdMap.encode(normalized)
-}
-
-export async function decodeStringId(id: number | string, ctx: any): Promise<string> {
-  if (id === undefined || id === null) return ''
-
-  let aid: number
-  if (typeof id === 'string') {
-    const trimmed = id.trim()
-    if (!PURE_NON_NEGATIVE_INT_RE.test(trimmed)) {
-      return trimmed
-    }
-    aid = Number(trimmed)
-    if (!Number.isSafeInteger(aid)) {
-      return trimmed
-    }
-  } else {
-    aid = id
-    if (!Number.isSafeInteger(aid)) {
-      return 'unknown'
-    }
-  }
-
-  if (ctx?.database && typeof ctx.database.get === 'function') {
-    try {
-      const bindings = await ctx.database.get('binding', {
-        aid,
-      })
-
-      if (bindings.length > 0 && bindings[0].pid) {
-        return String(bindings[0].pid)
-      }
-    } catch (error) {
-      loggerError('Error in decodeStringId:', error)
-    }
-  }
-
-  const fallback = fallbackUserIdMap.decode(aid)
-  if (fallback !== undefined) {
-    return fallback
-  }
-
-  return String(aid)
-}
-
-export async function encodeChannelId(channelId: string, ctx: any): Promise<number> {
-  if (channelId === undefined || channelId === null || String(channelId).trim() === '') {
-    return 0
-  }
-  const normalized = String(channelId)
-
-  if (ctx?.database && typeof ctx.database.get === 'function') {
-    const inflight = channelEncodeInflight.get(normalized)
-    if (inflight) {
-      return inflight
-    }
-
-    const work = (async (): Promise<number> => {
-      try {
-        const bindings = await ctx.database.get('bindingchannel', {
-          channelId: normalized,
-        })
-        if (bindings.length > 0 && bindings[0].aid !== undefined && bindings[0].aid !== null) {
-          const aid = toSafeNumericId(bindings[0].aid, -1)
-          if (aid > 0) return aid
-        }
-
-        // Serialize new row creation to prevent unique-key races on concurrent messages
-        let createdAid = 0
-        const prev = channelCreateChain
-        let release!: () => void
-        channelCreateChain = new Promise<void>(resolve => { release = resolve })
-        await prev
-        try {
-          const recheck = await ctx.database.get('bindingchannel', {
-            channelId: normalized,
-          })
-          if (recheck.length > 0 && recheck[0].aid !== undefined && recheck[0].aid !== null) {
-            const aid = toSafeNumericId(recheck[0].aid, -1)
-            if (aid > 0) return aid
-          }
-
-          const existingChannels = await ctx.database.get('bindingchannel', {})
-          const maxId = existingChannels.length > 0
-            ? Math.max(...existingChannels.map((row: any) => toSafeNumericId(row.aid, 0)))
-            : 0
-          createdAid = maxId + 1
-
-          await ctx.database.create('bindingchannel', {
-            channelId: normalized,
-            aid: createdAid,
-            createdAt: new Date(),
-            updatedAt: new Date(),
-          })
-          return createdAid
-        } finally {
-          release()
-        }
-      } catch (error) {
-        loggerError('Error in encodeChannelId:', error)
-        if (CANONICAL_POSITIVE_INT_RE.test(normalized)) {
-          const parsed = Number(normalized)
-          if (Number.isSafeInteger(parsed) && parsed > 0) return parsed
-        }
-        return fallbackChannelIdMap.encode(normalized)
-      } finally {
-        channelEncodeInflight.delete(normalized)
-      }
-    })()
-
-    channelEncodeInflight.set(normalized, work)
-    return work
-  }
-
-  if (CANONICAL_POSITIVE_INT_RE.test(normalized)) {
-    const parsed = Number(normalized)
-    if (Number.isSafeInteger(parsed) && parsed > 0) {
-      return parsed
-    }
-  }
-
-  return fallbackChannelIdMap.encode(normalized)
-}
-
-export async function decodeChannelId(id: number | string, ctx: any): Promise<string> {
-  if (id === undefined || id === null) return ''
-
-  let aid: number
-  if (typeof id === 'string') {
-    const trimmed = id.trim()
-    if (!PURE_NON_NEGATIVE_INT_RE.test(trimmed)) {
-      return trimmed
-    }
-    aid = Number(trimmed)
-    if (!Number.isSafeInteger(aid)) {
-      return trimmed
-    }
-  } else {
-    aid = id
-    if (!Number.isSafeInteger(aid)) {
-      return 'unknown'
-    }
-  }
-
-  if (ctx?.database && typeof ctx.database.get === 'function') {
-    try {
-      const bindings = await ctx.database.get('bindingchannel', {
-        aid,
-      })
-
-      if (bindings.length > 0 && bindings[0].channelId) {
-        return String(bindings[0].channelId)
-      }
-    } catch (error) {
-      loggerError('Error in decodeChannelId:', error)
-    }
-  }
-
-  const fallback = fallbackChannelIdMap.decode(aid)
-  if (fallback !== undefined) {
-    return fallback
-  }
-
-  return String(aid)
-}
-
-export function resetFallbackIdMaps(): void {
-  fallbackUserIdMap.clear()
-  fallbackChannelIdMap.clear()
 }

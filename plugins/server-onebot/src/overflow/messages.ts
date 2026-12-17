@@ -1,10 +1,9 @@
 import { h, Session } from 'koishi'
 import { logInfo } from '../index'
 import { CQCode, OneBotMessage } from '../types'
-import { generateId, cqCodeToOneBotMessage } from '../utils'
 import { defaultMessageIdMapper, MessageIdMapper, MessageIdMetadata } from './message-id-mapper'
-import { extractMemberRole, isQQOfficialPlatform } from './passive-reply-cache'
-import { decodeStringId, encodeStringId, encodeChannelId, normalizeSelfId } from './ids'
+import { extractMemberRole } from './passive-reply-cache'
+import { conversationKey, decodeStringId, encodeStringId, encodeChannelId, normalizeSelfId, Route } from './ids'
 import { normalizeMediaUrl } from './media'
 
 export interface SessionEventOptions {
@@ -12,7 +11,9 @@ export interface SessionEventOptions {
 }
 
 export interface ElementsToOneBotOptions {
-  resolveQuoteId?: (id: string) => string
+  route?: Route
+  loginId?: number
+  stripSelfMention?: boolean
   selfId?: string
   botUserId?: string
   messageIdMapper?: MessageIdMapper
@@ -20,6 +21,8 @@ export interface ElementsToOneBotOptions {
 
 export interface OneBotToElementsOptions {
   autoEscape?: boolean
+  route?: Route
+  loginId?: number
   messageIdMapper?: MessageIdMapper
 }
 
@@ -74,7 +77,7 @@ export function oneBotSegmentsToRawMessage(segments: OneBotMessage[]): string {
   for (const segment of segments) {
     if (!segment || !segment.type) continue
     if (segment.type === 'text') {
-      parts.push(String(segment.data?.text ?? ''))
+      parts.push(escapeCQText(String(segment.data?.text ?? '')))
       continue
     }
     const entries = Object.entries(segment.data || {})
@@ -100,13 +103,13 @@ export async function sessionToOneBotEvent(
   switch (session.type) {
     case 'message':
     case 'message-created':
-      return await createMessageEvent(session, baseEvent, ctx, configSelfId, mapper)
+      return await createMessageEvent(session, baseEvent, ctx, mapper)
 
     case 'friend-request':
-      return await createFriendRequestEvent(session, baseEvent, ctx)
+      return await createFriendRequestEvent(session, baseEvent, ctx, mapper)
 
     case 'guild-member-request':
-      return await createGroupRequestEvent(session, baseEvent, ctx)
+      return await createGroupRequestEvent(session, baseEvent, ctx, mapper)
 
     case 'message-deleted':
       return await createMessageDeleteEvent(session, baseEvent, ctx, mapper)
@@ -125,51 +128,29 @@ async function createMessageEvent(
   session: Session,
   baseEvent: { time: number; self_id: number },
   ctx: any,
-  configSelfId: string | undefined,
   mapper: MessageIdMapper,
 ): Promise<any> {
-  const isGroupMessage = !session.isDirect && Boolean(session.guildId || session.channelId)
-  const userId = await encodeStringId(session.userId || '', ctx)
-  const isQQ = isQQOfficialPlatform(session.platform)
-
-  const resolveQuoteId = (id: string) => session.platform === 'qq'
-    ? mapper.resolveQQReference(session.selfId, session.channelId || session.guildId, id)
-    : id
+  const isGroupMessage = !session.isDirect && Boolean(session.channelId || session.guildId)
+  const userId = session.userId && session.userId === session.selfId
+    ? baseEvent.self_id : await encodeStringId(session.userId || '', ctx, session)
+  const route = sessionRoute(session)
   const messageSegments = await elementsToOneBotMessage(session.elements || [], ctx, session.platform, {
-    resolveQuoteId,
+    route,
+    loginId: baseEvent.self_id,
+    stripSelfMention: session.stripped?.atSelf,
     selfId: session.selfId,
-    botUserId: (session as any).bot?.user?.id,
+    botUserId: session.bot?.user?.id,
     messageIdMapper: mapper,
   })
-
-  // Prepend reply segment when Koishi exposes quoted message on `session.quote`
   const quoteId = session.quote?.id || (session.quote as any)?.messageId
   if (quoteId && !messageSegments.some(seg => seg.type === 'reply')) {
-    // A reply must not overwrite the original message's group or bot routing metadata.
-    const platformId = resolveQuoteId(String(quoteId))
-    const mappedQuoteId = mapper.toNumeric(platformId, mapper.hasPlatform(platformId) ? undefined : {
-      channelId: session.channelId || session.guildId,
-      guildId: session.guildId,
-      isDirect: session.isDirect,
-      platform: session.platform,
-      selfId: session.selfId,
-    })
-    messageSegments.unshift({
-      type: 'reply',
-      data: { id: mappedQuoteId },
-    })
+    messageSegments.unshift({ type: 'reply', data: { id: mapQuote(mapper, route, String(quoteId)) } })
   }
-
-  let rawMessage: string
-  if (isQQ) {
-    const builtRaw = oneBotSegmentsToRawMessage(messageSegments)
-    const strippedRaw = typeof (session as any).stripped?.content === 'string'
-      ? (session as any).stripped.content.replace(/^[\s\u200b]+/, '')
-      : ''
-    rawMessage = builtRaw || strippedRaw
-  } else {
-    rawMessage = String(session.content ?? oneBotSegmentsToRawMessage(messageSegments) ?? '')
+  if (!session.elements?.length) {
+    const content = session.event?.message?.content ?? session.content
+    if (content) messageSegments.push({ type: 'text', data: { text: String(content) } })
   }
+  const rawMessage = oneBotSegmentsToRawMessage(messageSegments)
 
   const nickname = String(
     session.author?.nick ||
@@ -194,12 +175,7 @@ async function createMessageEvent(
   }
 
   const meta: MessageIdMetadata = {
-    channelId: session.channelId || session.guildId || (session.isDirect ? session.userId : ''),
-    guildId: session.guildId,
-    userId: session.userId,
-    isDirect: Boolean(session.isDirect),
-    platform: session.platform,
-    selfId: session.selfId,
+    ...route,
     timestamp: baseEvent.time,
     messageType: isGroupMessage ? 'group' : 'private',
     rawMessage,
@@ -219,20 +195,19 @@ async function createMessageEvent(
     raw_message: rawMessage,
     font: 0,
     sender,
-    time: baseEvent.time,
-    self_id: normalizeSelfId(configSelfId || session.selfId),
+    ...baseEvent,
   }
 
   if (isGroupMessage) {
-    const groupId = session.guildId || session.channelId || ''
-    event.group_id = await encodeChannelId(groupId, ctx)
+    const groupId = session.channelId || session.guildId || ''
+    event.group_id = await encodeChannelId(groupId, ctx, session)
   }
 
   return event
 }
 
-async function createFriendRequestEvent(session: Session, baseEvent: any, ctx: any): Promise<any> {
-  const userId = await encodeStringId(session.userId || '', ctx)
+async function createFriendRequestEvent(session: Session, baseEvent: any, ctx: any, mapper: MessageIdMapper): Promise<any> {
+  const userId = await encodeStringId(session.userId || '', ctx, session)
   return {
     ...baseEvent,
     post_type: 'request',
@@ -240,13 +215,13 @@ async function createFriendRequestEvent(session: Session, baseEvent: any, ctx: a
     sub_type: '',
     user_id: userId,
     comment: String(session.content || ''),
-    flag: String(session.messageId || generateId()),
+    flag: String(mapper.toNumeric(session.messageId, { ...sessionRoute(session), requestType: 'friend' })),
   }
 }
 
-async function createGroupRequestEvent(session: Session, baseEvent: any, ctx: any): Promise<any> {
-  const userId = await encodeStringId(session.userId || '', ctx)
-  const groupId = await encodeChannelId(session.guildId || session.channelId || '', ctx)
+async function createGroupRequestEvent(session: Session, baseEvent: any, ctx: any, mapper: MessageIdMapper): Promise<any> {
+  const userId = await encodeStringId(session.userId || '', ctx, session)
+  const groupId = await encodeChannelId(session.channelId || session.guildId || '', ctx, session)
   return {
     ...baseEvent,
     post_type: 'request',
@@ -255,7 +230,7 @@ async function createGroupRequestEvent(session: Session, baseEvent: any, ctx: an
     user_id: userId,
     group_id: groupId,
     comment: String(session.content || ''),
-    flag: String(session.messageId || generateId()),
+    flag: String(mapper.toNumeric(session.messageId, { ...sessionRoute(session), requestType: 'group' })),
   }
 }
 
@@ -265,19 +240,12 @@ async function createMessageDeleteEvent(
   ctx: any,
   mapper: MessageIdMapper,
 ): Promise<any> {
-  const userId = await encodeStringId(session.userId || '', ctx)
-  const operatorId = await encodeStringId(session.operatorId || session.userId || '', ctx)
-  const messageId = mapper.toNumeric(session.messageId, {
-    channelId: session.channelId || session.guildId,
-    guildId: session.guildId,
-    userId: session.userId,
-    isDirect: Boolean(session.isDirect),
-    platform: session.platform,
-    selfId: session.selfId,
-  })
-  const groupKey = session.guildId || session.channelId
+  const userId = await encodeStringId(session.userId || '', ctx, session)
+  const operatorId = await encodeStringId(session.operatorId || session.userId || '', ctx, session)
+  const messageId = mapper.toNumeric(session.messageId, sessionRoute(session))
+  const groupKey = session.channelId || session.guildId
   const groupPart = (!session.isDirect && groupKey)
-    ? { group_id: await encodeChannelId(groupKey, ctx) }
+    ? { group_id: await encodeChannelId(groupKey, ctx, session) }
     : {}
 
   return {
@@ -293,9 +261,9 @@ async function createMessageDeleteEvent(
 }
 
 async function createMemberChangeEvent(session: Session, baseEvent: any, ctx: any): Promise<any> {
-  const userId = await encodeStringId(session.userId || '', ctx)
-  const operatorId = await encodeStringId(session.operatorId || session.userId || '', ctx)
-  const groupId = await encodeChannelId(session.guildId || session.channelId || '', ctx)
+  const userId = await encodeStringId(session.userId || '', ctx, session)
+  const operatorId = await encodeStringId(session.operatorId || session.userId || '', ctx, session)
+  const groupId = await encodeChannelId(session.channelId || session.guildId || '', ctx, session)
   const isAdded = session.type === 'guild-member-added'
 
   return {
@@ -309,8 +277,25 @@ async function createMemberChangeEvent(session: Session, baseEvent: any, ctx: an
   }
 }
 
+function sessionRoute(session: Session): Route {
+  return {
+    platform: session.platform, selfId: session.selfId,
+    channelId: session.channelId || (session.isDirect ? '' : session.guildId),
+    guildId: session.guildId, userId: session.userId, isDirect: !!session.isDirect,
+  }
+}
+
+function mapQuote(mapper: MessageIdMapper, route: Route, id: string) {
+  const original = mapper.resolveReference(route, id)
+  // A quoted author may differ from the current sender.
+  return mapper.toNumeric(original, {
+    platform: route.platform, selfId: route.selfId, channelId: route.channelId, guildId: route.guildId,
+    isDirect: route.isDirect, userId: route.isDirect ? route.userId : undefined,
+  }, false)
+}
+
 function getMemberRole(session: Session): 'owner' | 'admin' | 'member' {
-  return extractMemberRole(session.author?.roles)
+  return extractMemberRole(session.event?.member?.roles ?? session.author?.roles)
 }
 
 export async function elementsToOneBotMessage(
@@ -321,69 +306,33 @@ export async function elementsToOneBotMessage(
 ): Promise<OneBotMessage[]> {
   const result: OneBotMessage[] = []
   const mapper = options.messageIdMapper ?? defaultMessageIdMapper
-  const isQQ = isQQOfficialPlatform(platform)
-
-  const selfIds = new Set<string>()
-  if (options.selfId) selfIds.add(String(options.selfId))
-  if (options.botUserId) selfIds.add(String(options.botUserId))
-
-  let hasEmittedContent = false
-  let trimLeadingSpaceOnNextText = isQQ
-
+  const route = options.route ?? { platform, selfId: options.selfId }
+  const selfIds = [options.selfId, options.botUserId].filter(Boolean)
+  let strip = !!options.stripSelfMention
   for (const element of elements || []) {
     if (!element) continue
-
-    if (isQQ && element.type === 'at' && element.attrs?.type !== 'all') {
-      const targetId = element.attrs?.id !== undefined && element.attrs?.id !== null
-        ? String(element.attrs.id)
-        : ''
-      const isBotMention = selfIds.size > 0
-        ? selfIds.has(targetId)
-        : !hasEmittedContent
-
-      if (isBotMention) {
-        if (!hasEmittedContent) {
-          trimLeadingSpaceOnNextText = true
-        }
-        continue
-      }
-    }
-
-    if (element.type === 'text') {
-      let text = String(element.attrs?.content ?? element.children?.join('') ?? '')
-      if (isQQ && trimLeadingSpaceOnNextText) {
-        text = text.replace(/^[\s\u200b]+/, '')
-        trimLeadingSpaceOnNextText = false
-        if (!text) {
-          continue
-        }
-      }
-      result.push({
-        type: 'text',
-        data: { text },
-      })
-      if (text.length > 0) {
-        hasEmittedContent = true
-      }
+    if (strip && element.type === 'at' && selfIds.includes(element.attrs.id)) {
+      strip = false
       continue
     }
-
-    const segment = await elementToSegment(element, ctx, mapper, options.resolveQuoteId)
-    if (segment) {
-      result.push(segment)
-      hasEmittedContent = true
-      trimLeadingSpaceOnNextText = false
+    const segment = await elementToSegment(element, ctx, mapper, route, options)
+    if (!segment) continue
+    if (element.type === 'text' && options.stripSelfMention && !result.length && !strip) {
+      segment.data.text = segment.data.text.replace(/^[\s\u200b]+/, '')
+      if (!segment.data.text) continue
     }
+    strip = false
+    result.push(segment)
   }
-
   return result
 }
 
 async function elementToSegment(
   element: h,
   ctx: any,
-  mapper: MessageIdMapper = defaultMessageIdMapper,
-  resolveQuoteId?: (id: string) => string,
+  mapper: MessageIdMapper,
+  route: Route,
+  options: ElementsToOneBotOptions,
 ): Promise<OneBotMessage | null> {
   switch (element.type) {
     case 'text':
@@ -399,7 +348,8 @@ async function elementToSegment(
         const rawId = element.attrs?.id !== undefined && element.attrs?.id !== null
           ? String(element.attrs.id)
           : ''
-        const encodedId = rawId ? await encodeStringId(rawId, ctx) : 0
+        const encodedId = options.loginId && [options.selfId, options.botUserId].includes(rawId)
+          ? options.loginId : await encodeStringId(rawId, ctx, route)
         return {
           type: 'at',
           data: {
@@ -471,7 +421,7 @@ async function elementToSegment(
       if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
         return null
       }
-      const mappedId = mapper.toNumeric(resolveQuoteId?.(String(rawId)) ?? String(rawId))
+      const mappedId = mapQuote(mapper, route, String(rawId))
       return {
         type: 'reply',
         data: { id: mappedId },
@@ -486,33 +436,18 @@ async function elementToSegment(
   }
 }
 
-/**
- * Inspects an outbound OneBot message payload (array or CQ-code string) to determine whether
- * it explicitly contains a `reply` segment. Keep the original entry's routing metadata.
- */
-export function extractExplicitReply(
-  message: string | OneBotMessage[],
-  mapper: MessageIdMapper = defaultMessageIdMapper,
-  autoEscape = false,
-): { platformId: string; meta?: MessageIdMetadata } | undefined {
-  let segments: OneBotMessage[]
-  if (typeof message === 'string') {
-    if (autoEscape || !message.includes('[CQ:')) return undefined
-    segments = cqCodeToOneBotMessage(parseCQCode(message))
-  } else if (Array.isArray(message)) {
-    segments = message
-  } else {
-    return undefined
+function restoreMessage(id: string | number, options: OneBotToElementsOptions) {
+  const entry = (options.messageIdMapper ?? defaultMessageIdMapper).getEntry(id)
+  if (!entry || entry.meta?.requestType) throw new Error('Unknown or expired message ID')
+  if (options.route && (!entry.meta || conversationKey(entry.meta) !== conversationKey(options.route))) {
+    throw new Error('The quoted message belongs to a different conversation')
   }
+  return entry.platformId
+}
 
-  for (const seg of segments) {
-    if (seg?.type === 'reply' && seg.data?.id !== undefined && seg.data?.id !== null) {
-      const entry = mapper.getEntry(seg.data.id)
-      if (entry) return entry
-      if (String(seg.data.id)) return { platformId: String(seg.data.id) }
-    }
-  }
-  return undefined
+async function restoreUser(id: string | number, ctx: any, options: OneBotToElementsOptions) {
+  if (options.loginId && String(id) === String(options.loginId) && options.route) return options.route.selfId
+  return decodeStringId(id, ctx, options.route)
 }
 
 export async function oneBotMessageToElements(
@@ -520,13 +455,11 @@ export async function oneBotMessageToElements(
   ctx: any,
   options: OneBotToElementsOptions = {},
 ): Promise<h[]> {
-  const mapper = options.messageIdMapper ?? defaultMessageIdMapper
-
   if (typeof message === 'string') {
     if (options.autoEscape || !message.includes('[CQ:')) {
       return [h.text(message)]
     }
-    const parsedSegments = cqCodeToOneBotMessage(parseCQCode(message))
+    const parsedSegments = parseCQCode(message)
     return oneBotMessageToElements(parsedSegments, ctx, { ...options, autoEscape: true })
   }
 
@@ -542,10 +475,10 @@ export async function oneBotMessageToElements(
     for (const segment of message) {
       if (!segment) continue
       if (segment.type === 'node') {
-        const nodeElements = await processForwardNode(segment, ctx, mapper)
+        const nodeElements = await processForwardNode(segment, ctx, options)
         messageElements.push(...nodeElements)
       } else {
-        const element = await segmentToElement(segment, ctx, mapper)
+        const element = await segmentToElement(segment, ctx, options)
         if (element) {
           messageElements.push(element)
         }
@@ -558,7 +491,7 @@ export async function oneBotMessageToElements(
   const elements: h[] = []
   for (const segment of message) {
     if (!segment) continue
-    const element = await segmentToElement(segment, ctx, mapper)
+    const element = await segmentToElement(segment, ctx, options)
     if (element) {
       elements.push(element)
     }
@@ -570,7 +503,7 @@ export async function oneBotMessageToElements(
 async function processForwardNode(
   segment: OneBotMessage,
   ctx: any,
-  mapper: MessageIdMapper = defaultMessageIdMapper,
+  options: OneBotToElementsOptions,
 ): Promise<h[]> {
   const nodeData = segment.data
 
@@ -579,15 +512,13 @@ async function processForwardNode(
   }
 
   if (nodeData.content) {
-    const contentElements = await oneBotMessageToElements(nodeData.content, ctx, {
-      messageIdMapper: mapper,
-    })
+    const contentElements = await oneBotMessageToElements(nodeData.content, ctx, options)
 
     const attrs: Record<string, any> = {}
 
     if (nodeData.uin || nodeData.user_id) {
       const userId = nodeData.uin || nodeData.user_id
-      const decodedUserId = await decodeStringId(userId, ctx)
+      const decodedUserId = await restoreUser(userId, ctx, options)
       attrs.userId = decodedUserId || String(userId)
     }
 
@@ -597,7 +528,7 @@ async function processForwardNode(
 
     return [h('message', attrs, contentElements)]
   } else if (nodeData.id !== undefined && nodeData.id !== null) {
-    const restoredId = mapper.resolvePlatformId(nodeData.id)
+    const restoredId = restoreMessage(nodeData.id, options)
     logInfo('Forward node with message id is not fully supported: %s (restored=%s)', nodeData.id, restoredId)
     return [h.text(`[ ID: ${restoredId}]`)]
   }
@@ -608,7 +539,7 @@ async function processForwardNode(
 async function segmentToElement(
   segment: OneBotMessage,
   ctx: any,
-  mapper: MessageIdMapper = defaultMessageIdMapper,
+  options: OneBotToElementsOptions,
 ): Promise<h | null> {
   const data = segment.data || {}
   switch (segment.type) {
@@ -619,7 +550,7 @@ async function segmentToElement(
       if (String(data.qq) === 'all') {
         return h('at', { type: 'all' })
       } else {
-        const originalUserId = await decodeStringId(data.qq, ctx)
+        const originalUserId = await restoreUser(data.qq, ctx, options)
         return h.at(originalUserId || String(data.qq || ''), data.name ? { name: String(data.name) } : undefined)
       }
 
@@ -649,7 +580,7 @@ async function segmentToElement(
       if (rawId === undefined || rawId === null || String(rawId).trim() === '') {
         return null
       }
-      const restoredId = mapper.resolvePlatformId(rawId)
+      const restoredId = restoreMessage(rawId, options)
       logInfo('[onebot:msg-id] Outbound reply segment id=%s -> platformId=%s', rawId, restoredId)
       return h.quote(restoredId)
     }
