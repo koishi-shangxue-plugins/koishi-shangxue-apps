@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-dg-lab-ws",
   "description": "[<ruby>DG-LAB<rp>（</rp><rt>点我查看README</rt><rp>）</rp></ruby>](https://www.npmjs.com/package/koishi-plugin-dg-lab-ws)郊狼的ws服务插件，让你的koishi变成郊狼websocket服务器！转发命令、管理连接...一起在koishi里玩郊狼吧！",
-  "version": "0.1.7",
+  "version": "0.1.8",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/dg-lab-ws"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-bmi-calculator",
   "version": "0.0.4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/bmi-calculator"
+  },
   "description": "/*BMI身体质量指数*/根据身高、体重计算BMI，评估体重对于健康带来的影响，并返回对应BMI的建议。 ",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

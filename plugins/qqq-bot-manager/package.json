@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-qqq-bot-manager",
-  "version": "1.2.2",
+  "version": "1.2.3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/qqq-bot-manager"
+  },
   "description": "/*管理你的QQbot数据！*/使用链接登录、查看你的QQ官方机器人数据。➢ [点我预览效果图](https://i0.hdslb.com/bfs/article/09335995da748f5c6a96b4bc1f13e78c312276085.png)",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

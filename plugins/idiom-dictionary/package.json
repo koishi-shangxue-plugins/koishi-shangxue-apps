@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-idiom-dictionary",
   "version": "0.2.3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/idiom-dictionary"
+  },
   "description": "[成语字典查询插件](https://www.npmjs.com/package/koishi-plugin-idiom-dictionary) 📖，可以指定位置查询成语，近义词查询...🚀为您提供精准、迅速的四字成语解释服务，📈或许是[词影游戏](/market?keyword=wordle-game)的秘籍哦~",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

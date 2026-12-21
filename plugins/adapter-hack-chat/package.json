@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-adapter-hackchat",
   "description": "hack.chat",
-  "version": "0.0.1",
+  "version": "0.0.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/adapter-hack-chat"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

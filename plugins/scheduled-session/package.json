@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-scheduled-session",
   "description": "定时触发假 session，被动执行指令或发送消息",
-  "version": "0.1.1",
+  "version": "0.1.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/scheduled-session"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-dgluna",
   "description": "[<ruby>dgluna 游戏插件<rp>（</rp><rt>点我查看README</rt><rp>）</rp></ruby>](https://www.npmjs.com/package/koishi-plugin-dgluna) 在群聊中玩郊狼吧！🎮 实现郊狼 N 对 N 的控制玩耍，多人impart 📱。包含加入频道、调节强度、邀请玩家...自己一个人玩，与被人控真的不一样哦~ （会一直笑 bushi）",
-  "version": "0.1.3",
+  "version": "0.1.4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/dgluna"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

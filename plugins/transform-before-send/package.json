@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-transform-before-send",
   "description": "transform-before-send",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
@@ -23,7 +23,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git"
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/transform-before-send"
   },
   "peerDependencies": {
     "koishi": "^4.18.9"

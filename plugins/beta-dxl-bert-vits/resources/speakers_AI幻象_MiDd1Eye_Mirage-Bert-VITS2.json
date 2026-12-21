@@ -1,9 +1,0 @@
-{
-    "api": "https://www.modelscope.cn/api/v1/studio/MiDd1Eye/Mirage-Bert-VITS2/gradio/run/predict",
-    "fileApi": "https://www.modelscope.cn/api/v1/studio/MiDd1Eye/Mirage-Bert-VITS2/gradio/file=",
-    "speakers": {
-        "Speaker": {
-            "speaker": "Speaker"
-        }
-    }
-}

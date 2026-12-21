@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-instance-backup",
   "description": "Backup for Koishi",
-  "version": "2.1.0",
+  "version": "2.1.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/instance-backup"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

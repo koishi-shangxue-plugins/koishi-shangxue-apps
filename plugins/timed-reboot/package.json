@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-timed-reboot",
   "description": "定时重启你的koishi！",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
@@ -23,7 +23,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git"
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/timed-reboot"
   },
   "peerDependencies": {
     "koishi": "^4.18.9"

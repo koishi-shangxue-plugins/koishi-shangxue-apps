@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-manosaba-memes",
   "description": "manosaba-memes",
-  "version": "0.4.1",
+  "version": "0.4.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/manosaba-memes"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

@@ -2,6 +2,11 @@
   "name": "koishi-plugin-universal-translation",
   "description": "通用翻译，支持多语种翻译...开箱即用。返回速度提升。[使用方法](https://www.npmjs.com/package/koishi-plugin-universal-translation)。翻译速度和质量还行，好像比百度翻译好欸？",
   "version": "0.1.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/universal-translation"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

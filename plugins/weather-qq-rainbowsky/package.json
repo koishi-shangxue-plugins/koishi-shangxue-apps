@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-weather-qq-rainbowsky",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/weather-qq-rainbowsky"
+  },
   "description": "/*天气查询*/未来15天的天气预报？☁️🌧️☀️实时天气、今明天气，文字返回~ ",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-spell-wrong",
   "description": "[<ruby>你拼错了指令<rp>（</rp><rt>点我查看README</rt><rp>）</rp></ruby>](https://www.npmjs.com/package/koishi-plugin-spell-wrong)。支持在用户输入没有被处理的情况下，进行提示返回处理。 [点我预览效果图](https://i0.hdslb.com/bfs/openplatform/efff3a76e737a7c986f670b4c64ad878ec527927.png) ",
-  "version": "0.2.0",
+  "version": "0.2.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/spell-wrong"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

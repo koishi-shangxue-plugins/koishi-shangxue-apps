@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-change-auth-callme",
   "description": "/*提权*/通过指令，自定义修改自身权限。使用`changeauth 5`即可提升自己权限至5。[参考自callme插件](/market?keyword=callme)",
-  "version": "1.3.5",
+  "version": "1.3.6",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/change-auth-callme"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

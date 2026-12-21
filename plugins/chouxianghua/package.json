@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-chouxianghua",
-  "version": "2.0.0",
+  "version": "2.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/chouxianghua"
+  },
   "description": "/*抽象话生成*/把中文输入转换为emoji抽象话。比如：💉💦太🤡🐘🌶！（真的太抽象啦！）。是个很单纯的字符转换插件而已",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

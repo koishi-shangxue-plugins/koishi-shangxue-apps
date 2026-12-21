@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-verse-match",
   "version": "0.1.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/verse-match"
+  },
   "description": "/*对对联啦~*/对对联，用户输入上联，自动给出下联~ 开箱即食~ ",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-bilibili-dynamic-pusher",
   "description": "Bilibili动态推送，灵感来自[bilibili-notify](https://www.npmjs.com/package/koishi-plugin-bilibili-notify)插件。需要搭配对应的适配器使用哦~",
-  "version": "2.0.1",
+  "version": "2.0.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/bilibili-dynamic-pusher"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

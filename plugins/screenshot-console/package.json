@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-screenshot-console",
   "description": "Screenshot of some of the console pages",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
@@ -11,7 +11,8 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://github.com/idranme/koishi-plugin-screenshot-console.git"
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/screenshot-console"
   },
   "koishi": {
     "description": {

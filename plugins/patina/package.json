@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-patina",
-  "version": "2.4.3",
+  "version": "2.4.4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/patina"
+  },
   "description": "幻影坦克、光棱坦克、原图坦克、像素化、相机镜框... 旨在通过 puppeteer 来让你的bot获得更多功能！",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

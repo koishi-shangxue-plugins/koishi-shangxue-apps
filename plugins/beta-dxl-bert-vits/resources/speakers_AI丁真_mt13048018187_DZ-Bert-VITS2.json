@@ -1,9 +1,0 @@
-{
-    "api": "https://www.modelscope.cn/api/v1/studio/mt13048018187/DZ-Bert-VITS2/gradio/run/predict",
-    "fileApi": "https://www.modelscope.cn/api/v1/studio/mt13048018187/DZ-Bert-VITS2/gradio/file=",
-    "speakers": {
-        "Speaker": {
-            "speaker": "Speaker"
-        }
-    }
-}

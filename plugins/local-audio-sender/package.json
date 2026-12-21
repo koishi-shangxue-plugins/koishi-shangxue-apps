@@ -2,6 +2,11 @@
   "name": "koishi-plugin-local-audio-sender",
   "description": "/*指令触发语音*/支持本地音频、网络URL、文件夹音频搜索、txt网络URL列表...（有点像emojihub）。指令调用，可以很方便的触发语音哦。支持模糊匹配、递归搜索... 灵感来自[audio-sender](https://github.com/windbullet/koishi-plugin-audio-sender)",
   "version": "1.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/local-audio-sender"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

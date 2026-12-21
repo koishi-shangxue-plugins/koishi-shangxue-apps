@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-commands-cao",
   "description": "[<ruby>**THE FUCK**<rp>（</rp><rt>纠正命令</rt><rp>）</rp></ruby>](https://i0.hdslb.com/bfs/openplatform/85c82bad2b27c6f18dac0d12fdcd4b53a81edd26.png)  当你输错命令时，只需触发 `fuck` 指令，就能帮你找到并执行正确的命令。",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/commands-cao"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

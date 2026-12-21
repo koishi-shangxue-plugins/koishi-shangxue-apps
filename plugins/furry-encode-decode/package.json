@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-furry-encode-decode",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/furry-encode-decode"
+  },
   "description": "使用兽语加密、解密一段文本。加密方式支持【嗷呜啊~】【呃嗯！呼～❤呃啊～哼！！呃嗯哈嗯～啊】",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

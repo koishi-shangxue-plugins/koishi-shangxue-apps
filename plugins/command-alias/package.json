@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-command-alias",
   "description": "按频道配置指令别名，并通过中间件触发原始指令",
-  "version": "0.1.0",
+  "version": "0.1.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/command-alias"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

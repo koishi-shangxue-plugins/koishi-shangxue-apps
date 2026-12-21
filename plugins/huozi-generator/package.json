@@ -2,6 +2,11 @@
   "name": "koishi-plugin-huozi-generator",
   "description": "/*otto活字印刷*/活字乱刷，嘛，但是好像奇奇怪怪的蛮好玩唔[点我查看使用方法](https://www.npmjs.com/package/koishi-plugin-huozi-generator)",
   "version": "0.1.2",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/huozi-generator"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-sakana-widget",
   "description": "石蒜模拟器网页小组件。➢ [点我预览效果图](https://i0.hdslb.com/bfs/openplatform/a1d1b87d7d90c9a76dc50633c3c81d7f70a64136.png)。灵感来自 [live2d插件](https://github.com/koishijs/koishi-plugin-live2d)",
-  "version": "1.0.2",
+  "version": "1.0.3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/sakana-widget"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

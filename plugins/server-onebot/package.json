@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-server-onebot",
   "description": "OneBot v11 服务器",
-  "version": "3.0.0",
+  "version": "3.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/server-onebot"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

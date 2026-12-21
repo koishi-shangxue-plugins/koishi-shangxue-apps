@@ -1,7 +1,12 @@
 {
   "name": "koishi-plugin-qrcode-service-null",
   "description": "二维码服务 为一些需要发送链接的场景提供qrcode服务，更统一地使用qrcode。",
-  "version": "0.2.3",
+  "version": "0.2.4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/qrcode-service-null"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

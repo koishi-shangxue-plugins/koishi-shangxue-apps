@@ -1,6 +1,11 @@
 {
   "name": "koishi-plugin-certificate-achievement",
-  "version": "0.1.3",
+  "version": "0.1.4",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/certificate-achievement"
+  },
   "description": "/*奖状生成*/生成一张奖状的图片！可指定获奖者、奖项名称、授权单位！开箱即食。",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

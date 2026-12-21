@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-without-assignee",
   "description": "禁用 Koishi 的 assignee 机制，允许同一频道内的多个机器人同时响应无前缀指令",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
@@ -23,7 +23,8 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git"
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/without-assignee"
   },
   "peerDependencies": {
     "koishi": "^4.18.9"

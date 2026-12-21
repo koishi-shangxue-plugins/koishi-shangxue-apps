@@ -2,6 +2,11 @@
   "name": "koishi-plugin-booru-custom-api",
   "description": "[点我查看说明](https://www.npmjs.com/package/koishi-plugin-booru-custom-api) Support for custom API graph sources for booru viewing! ",
   "version": "1.0.3",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/booru-custom-api"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

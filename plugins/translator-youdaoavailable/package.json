@@ -2,6 +2,11 @@
   "name": "koishi-plugin-translator-youdaoavailable",
   "description": "/*中英互译的有道翻译*/中英互译，且多个备用翻译接口。[点我查看使用方法](https://www.npmjs.com/package/koishi-plugin-translator-youdaoavailable)",
   "version": "0.2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/translator-youdaoavailable"
+  },
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

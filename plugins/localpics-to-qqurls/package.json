@@ -1,6 +1,11 @@
 {
   "name": "@shangxueink/koishi-plugin-localpics-to-qqurls",
   "version": "0.2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/localpics-to-qqurls"
+  },
   "description": "QQ频道图床？将一个图包文件夹，通过QQ官方机器人上传至QQ频道",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",

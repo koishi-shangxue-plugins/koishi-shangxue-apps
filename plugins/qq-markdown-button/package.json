@@ -1,6 +1,11 @@
 {
   "name": "@shangxueink/koishi-plugin-qq-markdown-button",
-  "version": "5.0.0",
+  "version": "5.0.1",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
+    "directory": "plugins/qq-markdown-button"
+  },
   "description": "[<ruby>**QQ机器人按钮菜单**<rp>（</rp><rt>点我查看使用说明</rt><rp>）</rp></ruby>](https://www.npmjs.com/package/@shangxueink/koishi-plugin-qq-markdown-button) 自用小插件咪~ 使用json文件设置你的机器人菜单这样就不需要一堆配置项还很烧脑了。自用插件哦~",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
