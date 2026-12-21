@@ -1,6 +1,6 @@
 {
   "name": "@shangxueink/koishi-plugin-localpics-to-qqurls",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
@@ -10,6 +10,7 @@
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
+    "src",
     "lib",
     "dist"
   ],

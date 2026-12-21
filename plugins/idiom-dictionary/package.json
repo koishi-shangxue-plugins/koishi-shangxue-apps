@@ -1,6 +1,6 @@
 {
   "name": "koishi-plugin-idiom-dictionary",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
@@ -10,6 +10,7 @@
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [
+    "src",
     "lib",
     "dist"
   ],

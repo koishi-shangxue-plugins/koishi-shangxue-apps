@@ -7,24 +7,21 @@ export class UniversalTranslation extends Translator<Config> {
     declare logger: Logger
 
     async translate(options?: Translator.Result): Promise<string> {
-        const q = options.input
-        const to = options.target || 'zh'
-
-        const url = [
-            `https://api.jaxing.cc/v2/Translate/Tencent?SourceText=${(q)}&Target=${to}`,
-            `https://translate.cloudflare.jaxing.cc/?text=${(q)}&source_lang=zh&target_lang=${to}`
+        const q = encodeURIComponent(options.input)
+        const to = encodeURIComponent(options.target || 'zh')
+        const urls = [
+            'https://suapi.net/api/text/translate?to=' + to + '&text[]=' + q,
+            'https://findmyip.net/api/translate.php?text=' + q + '&target_lang=' + to,
         ]
 
-        for (const getUrl of url) {
+        for (const url of urls) {
             try {
-                const responseData = await this.ctx.http.get(getUrl)
-                return responseData.data?.Response?.TargetText
-                    || responseData.response?.translated_text
-
+                const response = await this.ctx.http.get(url)
+                const text = response.data?.[0]?.translations?.[0]?.text || response.data?.translate_result
+                if (text) return text
             } catch (error) {
-                this.logger.error(`API request failed for ${getUrl}: ${error.message}`)
+                this.logger.error('Translation request failed: %s', error.message)
             }
         }
-
     }
 }

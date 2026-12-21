@@ -84,6 +84,7 @@ jobs:
           npm install --workspaces=false --no-save --package-lock=false --ignore-scripts --legacy-peer-deps --no-audit --no-fund typescript@5.9.3 esbuild@0.25.12 dumble@0.2.3 yml-register@1.2.5 @types/node@24 koishi@4.18.11 $(if [ -f client/index.ts ]; then echo @koishijs/client@5.30.11 vue@3.5.30; fi)
           node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/build.tsbuildinfo" --noCheck --declaration --emitDeclarationOnly
           node_modules/.bin/dumble
+          if [ -f src/bundle.json ]; then cp src/bundle.json lib/bundle.json; fi
           # chat-onebot ships a separately built Stapxs client. Keep its verified release assets.
           if [ "$(node -p "require('./package.json').name")" = koishi-plugin-chat-onebot ]; then
             curl -fsSL --retry 3 "https://registry.npmjs.org/koishi-plugin-chat-onebot/-/koishi-plugin-chat-onebot-4.5.1.tgz" -o "$RUNNER_TEMP/stapxs.tgz"
