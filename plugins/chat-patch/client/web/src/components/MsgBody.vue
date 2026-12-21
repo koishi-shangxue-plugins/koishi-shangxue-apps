@@ -399,7 +399,7 @@
 import markdownit from 'markdown-it'
 
 import { MsgBodyFuns as ViewFuns } from '../function/model/msg-body'
-import { watch, onMounted, nextTick, provide, inject, useTemplateRef, ref, computed, toRaw } from 'vue'
+import { onMounted, nextTick, provide, inject, useTemplateRef, ref, computed, toRaw } from 'vue'
 import { Connector } from '../function/connect'
 import { resolveForwardMessageContent } from '../function/msg'
 import { parseSatoriMarkup } from '../function/satori-model'
@@ -535,7 +535,7 @@ const msgBodyClass = ref('message-body')
 const linkViewStyle = ref('')
 const pageViewInfo = ref(undefined as { [key: string]: any } | undefined)
 const gotLink = ref(false)
-const senderInfo = ref(null as any)
+const senderInfo = computed(() => chatStore.membersById.get(String(data.sender?.user_id)))
 const trueLang = getTrueLang()
 const textIndex = ref({} as { [key: string]: number })
 const resolvedImages = ref({} as Record<string, string>)
@@ -552,10 +552,7 @@ function getAtMember(id: number): IUser | number {
 }
 function getUserById(id: number): IUser | undefined {
     if (chatStore.chatInfo.show.type === 'group') {
-        if (!chatStore.chatInfo.info.group_members) return id
-        const user = chatStore.chatInfo.info.group_members.find((item: IUser) => item.user_id == id)
-        if (user) return user
-        else return id
+        return chatStore.membersById.get(String(id)) ?? id
     }else {
         const user = contactStore.userList.find((item: IUser) => item.user_id === id)
         if (user) return user
@@ -650,13 +647,8 @@ function getAtName(item: { [key: string]: any }) {
         const text = String(item.text)
         return text.startsWith('@') ? text : '@' + text
     } else {
-        for (let i = 0; i < chatStore.chatInfo.info.group_members.length; i++) {
-            const user = chatStore.chatInfo.info.group_members[i]
-            if (user.user_id == Number(item.qq)) {
-                return ('@' + (user.card != '' && user.card != null? user.card: user.nickname))
-            }
-        }
-        return '@' + item.qq
+        const user = chatStore.membersById.get(String(item.qq))
+        return '@' + (user?.card || user?.nickname || item.qq)
     }
 }
 
@@ -964,35 +956,22 @@ function hiddenUserInfo() {
 }
 
 function getMsgInfo(message_id: string) {
-    const list = chatStore.messageList.filter((item) => {
-        return item.message_id == message_id
-    })
-    if (list.length === 1 && list[0].message.length > 0) {
-        const time = Intl.DateTimeFormat(trueLang,
-                getTimeConfig(new Date(getViewTime(list[0].time))))
-            .format(getViewTime(getViewTime(list[0].time)))
-        return (list[0].sender.nickname + ' ' + time)
-    }
-    else return ''
-
+    const message = chatStore.messagesById.get(String(message_id))
+    if (!message?.message?.length) return ''
+    const timestamp = getViewTime(message.time)
+    const time = Intl.DateTimeFormat(trueLang, getTimeConfig(new Date(timestamp))).format(timestamp)
+    return message.sender.nickname + ' ' + time
 }
 
 function getMsgStr(message_id: string) {
-    const list = chatStore.messageList.filter((item) => {
-        return item.message_id == message_id
-    })
-    if (list.length === 1) {
-        return getMsgRawTxt(list[0])
-    }
-    return ''
+    const message = chatStore.messagesById.get(String(message_id))
+    return message ? getMsgRawTxt(message) : ''
 }
 
 function getMsg(message_id: string, filter: boolean = false) {
-    const list = chatStore.messageList.filter((item) => {
-        return item.message_id == message_id
-    })
-    if (list.length === 1) {
-        const msg = toRaw(list[0])
+    const original = chatStore.messagesById.get(String(message_id))
+    if (original) {
+        const msg = toRaw(original)
         const textFallbackTypes = new Set([
             'video',
             'record',
@@ -1027,7 +1006,7 @@ function getMsg(message_id: string, filter: boolean = false) {
                 message,
             }
         } else {
-            return list[0]
+            return original
         }
     }
     return null
@@ -1286,22 +1265,6 @@ function isFace(item: any) {
 //#region == 生命周期 ================================================================
 
 onMounted(() => {
-    watch(
-        () => chatStore.chatInfo.info.group_members.length,
-        () => {
-            senderInfo.value =
-                chatStore.chatInfo.info.group_members.filter(
-                    (item: any) => {
-                        return item.user_id == data.sender.user_id
-                    },
-                )[0]
-        },
-    )
-    senderInfo.value = chatStore.chatInfo.info.group_members.filter(
-        (item: any) => {
-            return item.user_id == data.sender.user_id
-        },
-    )[0]
     for (let i = 0; i < data.message.length; i++) {
         const item = data.message[i]
         if(item.type == 'text') {

@@ -256,7 +256,6 @@ const settingsStore = useSettingsStore()
 const authStore = useAuthStore()
 const contactStore = useContactStore()
 const chatStore = useChatStore()
-let musicSyncTimer = -1
 const tags = shallowReactive({
     page: 'Messages',
     showChat: true,
@@ -301,7 +300,6 @@ function toggleMusicPlayer(open: boolean | undefined) {
     } else {
         tags.showMusicPlayer = !tags.showMusicPlayer
     }
-    refreshCurrentMusic()
 }
 function toggleFileManager(open: boolean | undefined) {
     if(open != undefined) {
@@ -323,23 +321,22 @@ function updateMusicStatus(isPlaying: boolean) {
     tags.musicPlaying = isPlaying
 }
 
-async function refreshCurrentMusic() {
-    const nowMusic = getCurrentMusic()
-    if (!nowMusic) {
+watch(() => {
+    const music = getCurrentMusic()
+    return music && { title: music.title, cover: music.cover }
+}, async (music, _, onCleanup) => {
+    if (!music) {
         tags.currentMusic = null
         return
     }
-    let coverLight = tags.currentMusic?.coverLight ?? true
-    const cover = await backend.proxyImageUrl(nowMusic.cover)
-    if(nowMusic.cover != tags.currentMusic?.cover) {
-        coverLight = await getForegroundToneFromImageUrl(cover, 0.4) == 'light'
-    }
-    tags.currentMusic = {
-        title: nowMusic.title,
-        cover,
-        coverLight
-    }
-}
+    let stale = false
+    onCleanup(() => { stale = true })
+    const cover = await backend.proxyImageUrl(music.cover).catch(() => '/img/icons/icon.svg')
+    if (stale) return
+    const tone = await getForegroundToneFromImageUrl(cover, 0.4).catch(() => 'light')
+    const coverLight = tone === 'light'
+    if (!stale) tags.currentMusic = { title: music.title, cover, coverLight }
+}, { immediate: true })
 
 function updateNapcatColor(token: string) {
     const logger = new Logger()
@@ -743,10 +740,6 @@ onMounted(() => {
     window.addEventListener('keydown', preventGlobalSelectAll, true)
     window.addEventListener('resize', updateLayoutState)
     updateLayoutState()
-    refreshCurrentMusic()
-    musicSyncTimer = window.setInterval(() => {
-        refreshCurrentMusic()
-    }, 1000)
 
     // 监听 FileManager 面板状态
     watch(() => panelVisible.value, (val) => {
@@ -912,7 +905,11 @@ onMounted(() => {
             document.getElementById('connect_btn')?.classList.add('afd')
         }
         // 其他状态监听
-        watch(() => contactStore.baseOnMsgList, () => {
+        watch(() => Array.from(contactStore.baseOnMsgList, ([key, item]) => [
+            key, item, item.channel_id, item.channelId, item.user_id, item.group_id,
+            item.group_name, item.remark, item.nickname, item.avatar,
+            item.always_top, item.time, item.py_start,
+        ]), () => {
             // macOS：刷新 Touch Bar 列表
             if (backend.isDesktop()) {
                 const list = [] as
@@ -929,7 +926,7 @@ onMounted(() => {
 
             // 刷新列表
             updateBaseOnMsgList()
-        }, { deep: true })
+        })
         // 更新标题
         const titleList = [
             '也试试 Icalingua Plus Plus 吧！',
@@ -961,10 +958,6 @@ onUnmounted(() => {
     document.removeEventListener('click', handleClickOutside)
     window.removeEventListener('keydown', preventGlobalSelectAll, true)
     window.removeEventListener('resize', updateLayoutState)
-    if (musicSyncTimer > 0) {
-        clearInterval(musicSyncTimer)
-        musicSyncTimer = -1
-    }
 })
 
 //#endregion

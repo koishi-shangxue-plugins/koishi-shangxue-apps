@@ -3,9 +3,10 @@ import { isDebugMode } from '../debug'
 export type PinYinData = {
     main: string[]
     short: string[]
+    readings?: string[][]
 }
 
-type PinyinModule = typeof import('pinyin')
+type PinyinModule = typeof import('pinyin-pro')
 
 let pinyinModule: PinyinModule | null = null
 let pinyinLoadPromise: Promise<boolean> | null = null
@@ -17,24 +18,6 @@ function createEmptyPinyinData(): PinYinData {
     }
 }
 
-function scheduleIdleTask(task: () => void) {
-    if (typeof window === 'undefined') return
-
-    const idleWindow = window as Window & {
-        requestIdleCallback?: (
-            callback: IdleRequestCallback,
-            options?: IdleRequestOptions,
-        ) => number
-    }
-
-    if (typeof idleWindow.requestIdleCallback === 'function') {
-        idleWindow.requestIdleCallback(() => task(), { timeout: 1500 })
-        return
-    }
-
-    window.setTimeout(task, 300)
-}
-
 export function isPinyinReady() {
     return pinyinModule !== null
 }
@@ -43,7 +26,7 @@ export function ensurePinyinLoaded(): Promise<boolean> {
     if (pinyinModule) return Promise.resolve(true)
     if (pinyinLoadPromise) return pinyinLoadPromise
 
-    pinyinLoadPromise = import('pinyin')
+    pinyinLoadPromise = import('pinyin-pro')
         .then((mod) => {
             pinyinModule = mod
             return true
@@ -57,28 +40,16 @@ export function ensurePinyinLoaded(): Promise<boolean> {
     return pinyinLoadPromise
 }
 
-export function preloadPinyin() {
-    scheduleIdleTask(() => {
-        void ensurePinyinLoaded()
-    })
-}
-
 export function getPinyin(name: string): PinYinData {
     if (!pinyinModule) return createEmptyPinyinData()
 
     try {
-        const pinyinLib = pinyinModule.pinyin
+        // 多音字只保留各字读音，避免在联系人加载时枚举所有组合。
+        const readings = pinyinModule.polyphonic(name.toLowerCase(), { type: 'array', toneType: 'none' })
         return {
-            main: pinyinLib(name, {
-                heteronym: true,
-                compact: true,
-                style: 'normal',
-            }).map((item) => item.join('').toLowerCase()),
-            short: pinyinLib(name, {
-                heteronym: true,
-                compact: true,
-                style: 'first_letter',
-            }).map((item) => item.join('').toLowerCase()),
+            main: [readings.map(([py]) => py).join('')],
+            short: [readings.map(([py]) => py[0]).join('')],
+            ...(readings.some(options => options.length > 1) && { readings }),
         }
     } catch (error) {
         if (isDebugMode()) console.warn('拼音转换失败:', error)
@@ -96,6 +67,28 @@ export function matchPinyin(
     }
     for (const pyShort of pinyinData.short) {
         if (pyShort.includes(str)) return true
+    }
+    if (!pinyinData.readings) return false
+    return matchesReadings(pinyinData.readings, str, false) || matchesReadings(pinyinData.readings, str, true)
+}
+
+// 只跟踪跨字匹配到的查询前缀长度，支持从任意音节中间开始搜索。
+function matchesReadings(readings: string[][], query: string, initials: boolean) {
+    let matched = new Set<number>()
+    for (const options of readings) {
+        const next = new Set<number>()
+        for (const py of options) {
+            const part = initials ? py[0] : py
+            if (part.includes(query)) return true
+            for (const offset of matched) {
+                if (part.startsWith(query.slice(offset))) return true
+                if (query.startsWith(part, offset)) next.add(offset + part.length)
+            }
+            for (let i = 0; i < part.length; i++) {
+                if (query.startsWith(part.slice(i))) next.add(part.length - i)
+            }
+        }
+        matched = next
     }
     return false
 }

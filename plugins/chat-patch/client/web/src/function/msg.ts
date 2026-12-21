@@ -2397,9 +2397,9 @@ function newMsg(_: string, data: any) {
         // 预发送消息填充 ============================================
         // 列表内最近的一条 fake_msg（倒序查找）
         let fakeMsg = null as any
-        for (let i = chatStore.messageList.length - 1; i > 0; i--) {
+        for (let i = chatStore.messageList.length - 1; isCurrentSession && sender == loginId && i >= 0; i--) {
             const msg = chatStore.messageList[i]
-            if (msg.fake_msg != undefined && sender == loginId) {
+            if (msg.fake_msg === true) {
                 fakeMsg = msg
                 break
             }
@@ -2422,8 +2422,6 @@ function newMsg(_: string, data: any) {
                     fakeMsg.revoke = false
                 }
             })
-            // 移除最顶端的一条消息以被动刷新整个列表
-            chatStore.messageList.shift()
             return
         }
 

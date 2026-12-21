@@ -71,7 +71,7 @@
             style="scroll-behavior: smooth"
             @scroll="chatScroll($event, details[3].open)">
             <template v-if="!details[3].open">
-                <div v-if="!uiStore.canLoadHistory" class="note note-nomsg">
+                <div v-if="!renderStart && !uiStore.canLoadHistory" class="note note-nomsg">
                     <hr>
                     <a>{{ $t('没有更多消息了') }}</a>
                 </div>
@@ -82,11 +82,11 @@
                 <!-- 时间戳，在下滑加载的时候会显示，方便在大段的相连消息上让用户知道消息时间 -->
                 <NoticeBody v-if="uiStore.nowGetHistory && list.length > 0"
                     :data="{ sub_type: 'time', time: list[0].time }" />
-                <TransitionGroup :name="settingsStore.sysConfig.opt_fast_animation ? '' : 'msglist'" tag="div">
-                    <template v-for="(msgIndex, index) in list">
+                <div :class="{ 'chat-stream': !settingsStore.sysConfig.opt_fast_animation }">
+                    <template v-for="(msgIndex, index) in renderedMessages" :key="msgIndex.fake_message_id ?? msgIndex.message_id ?? (renderStart + index)">
                         <!-- 时间戳 -->
                         <NoticeBody
-                            v-if="isShowTime(list[Number(index) - 1] ? list[Number(index) - 1].time : undefined, msgIndex.time)"
+                            v-if="isShowTime(renderedMessages[index - 1]?.time, msgIndex.time)"
                             :key="'notice-time-' + (msgIndex.time / ( 4 * 60 )).toFixed(0)"
                             :data="{ sub_type: 'time', time: msgIndex.time }" />
                         <!-- [已删除]消息 -->
@@ -102,7 +102,6 @@
                             :selected="multipleSelectList.includes(msgIndex.message_id) || tags.menuDisplay.menuSelectedMsgId == msgIndex.message_id"
                             :selecting="multipleSelectList.length > 0"
                             :data="msgIndex"
-                            :image-list-header="chatImg"
                             @click="msgClick($event, msgIndex)"
                             @show-menu="showMsgMeun"
                             @scroll-to-msg="scrollToMsg"
@@ -112,11 +111,11 @@
                             @content-rendered="scrollBottomAfterLayout" />
                         <!-- 其他通知消息 -->
                         <NoticeBody v-else-if="msgIndex.post_type === 'notice'"
-                            :id="uuid()"
-                            :key="'notice-' + index"
+                            :id="msgIndex.message_id ?? (renderStart + index)"
+                            :key="'notice-' + (renderStart + index)"
                             :data="msgIndex" />
                     </template>
-                </TransitionGroup>
+                </div>
             </template>
             <template v-else>
                 <!-- 搜索消息结果显示 -->
@@ -126,7 +125,7 @@
                     <template v-for="(msgIndex, index) in tags.search.list">
                         <!-- 时间戳 -->
                         <NoticeBody
-                            v-if="isShowTime(list[Number(index) - 1] ? list[Number(index) - 1].time : undefined, msgIndex.time)"
+                            v-if="isShowTime(tags.search.list[index - 1]?.time, msgIndex.time)"
                             :key="'notice-time-' + index"
                             :data="{ sub_type: 'time', time: msgIndex.time }" />
                         <!-- 消息体 -->
@@ -627,6 +626,7 @@ import imageCompression from 'browser-image-compression'
 
 import {
     ref,
+    computed,
     watch,
     onMounted,
     onBeforeUnmount,
@@ -637,9 +637,8 @@ import {
     toRaw,
     useTemplateRef,
 } from 'vue'
-import { v4 as uuid } from 'uuid'
 import {
-	scrollToMsg,
+	scrollToMsg as scrollToRenderedMessage,
     downloadFile,
     shouldAutoFocus,
 	vMenu,
@@ -786,11 +785,24 @@ const atScrollInterval = ref<NodeJS.Timeout | null>(null)
 const searchDebounceTimer = ref<NodeJS.Timeout | null>(null)
 const searchRequestId = ref(0)
 const forwardList = ref(contactStore.userList)
-const chatImg = ref<any>(undefined)
 const trueLang = getTrueLang()
 
 const HISTORY_PAGE_SIZE = 50
 const HISTORY_INITIAL_LIMIT = 100
+// 跟随实时消息时只挂载最近一批，向上翻阅时保留已展开的部分。
+const renderStart = ref(Math.max(0, list.length - HISTORY_INITIAL_LIMIT))
+const renderedMessages = computed(() => list.slice(renderStart.value))
+
+function scrollToMsg(id: string, animate = true) {
+    if (scrollToRenderedMessage(id, animate)) return true
+    if (!renderStart.value) return false
+    const index = list.findIndex(item => 'chat-' + item.message_id === id)
+    if (index < 0 || index >= renderStart.value) return false
+    shouldKeepChatAtBottom = false
+    renderStart.value = Math.max(0, index - 5)
+    nextTick(() => scrollToRenderedMessage(id, animate))
+    return true
+}
 
 function currentChatTargetKey(): string {
     const show = chatStore.chatInfo.show
@@ -955,6 +967,7 @@ function resetState() {
 
 watch(() => chat, () => {
     resetState()
+    renderStart.value = Math.max(0, list.length - HISTORY_INITIAL_LIMIT)
     sendCache.value = []
     imgCache.value.clear()
     multipleSelectList.value = []
@@ -984,12 +997,13 @@ onMounted(() => {
     if (session) history.add(session)
 
     updateList(list.length, 0)
-    watch(() => list.map((item) => item.message_id + '_' + item.fake_msg),
-        (newIds, oldIds = []) => {
-            updateList(newIds.length, oldIds.length)
-            if (newIds.length > 0 && oldIds.length === 0) {
-                nextTick(scrollBottom)
+    watch(() => [list.length, list.at(-1)?.message_id, list.at(-1)?.fake_msg] as const,
+        ([length], [previous]) => {
+            if (!uiStore.nowGetHistory && (shouldKeepChatAtBottom || length < previous)) {
+                renderStart.value = Math.max(0, length - HISTORY_INITIAL_LIMIT)
             }
+            updateList(length, previous)
+            if (length && !previous) nextTick(scrollBottom)
         },
     )
     watch(() => chat.info.jin_info.list.length, () => {
@@ -1014,6 +1028,8 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+    if (bottomFrame !== null) cancelAnimationFrame(bottomFrame)
+    if (atScrollInterval.value !== null) clearInterval(atScrollInterval.value)
     if (resizeMainInputFrame !== null) {
         cancelAnimationFrame(resizeMainInputFrame)
         resizeMainInputFrame = null
@@ -1137,15 +1153,12 @@ function setupChatLayoutObserver() {
     if (pan.firstElementChild) chatLayoutObserver.observe(pan.firstElementChild)
 }
 
+let bottomFrame: number | null = null
 function scrollBottomAfterLayout() {
-    if (!shouldKeepChatAtBottom || !msgPan.value) return
-    scrollBottom(false)
-    requestAnimationFrame(() => {
-        if (!shouldKeepChatAtBottom || !msgPan.value) return
-        scrollBottom(false)
-        requestAnimationFrame(() => {
-            if (shouldKeepChatAtBottom && msgPan.value) scrollBottom(false)
-        })
+    if (!shouldKeepChatAtBottom || !msgPan.value || bottomFrame !== null) return
+    bottomFrame = requestAnimationFrame(() => {
+        bottomFrame = null
+        if (shouldKeepChatAtBottom && msgPan.value) scrollBottom(false)
     })
 }
 
@@ -1222,6 +1235,15 @@ function chatScroll(event: Event, pass: boolean) {
 
     const body = event.target as HTMLDivElement
     if (body.scrollTop === 0 && list.length > 0) {
+        if (renderStart.value > 0) {
+            shouldKeepChatAtBottom = false
+            const height = body.scrollHeight
+            renderStart.value = Math.max(0, renderStart.value - HISTORY_INITIAL_LIMIT)
+            nextTick(() => {
+                if (body.isConnected) body.scrollTo({ top: body.scrollHeight - height, behavior: 'instant' })
+            })
+            return
+        }
         loadMoreHistory()
     }
     const atBottom = (body.scrollTop + body.clientHeight + 10) >= body.scrollHeight
@@ -3085,23 +3107,6 @@ function updateList(newLength: number, oldLength: number) {
                 }
             }
 
-            const getImgList = () => {
-                const getImgList = [] as string[]
-                for(const item of list) {
-                    if (item.message !== undefined) {
-                        for(const msgItem of item.message) {
-                            if (
-                                msgItem.type === 'image' &&
-                                msgItem.file != 'marketface'
-                            ) {
-                                getImgList.push(msgItem.url || msgItem.file)
-                            }
-                        }
-                    }
-                }
-                return getImgList
-            }
-            chatImg.value = Img.fromList(getImgList())
             if (
                 chatStore.chatInfo.show &&
                 chatStore.chatInfo.show.jump
@@ -3463,6 +3468,16 @@ function exitWin() {
 
 <style scoped>
     /* 消息动画 */
+    /* 新消息只做入场动画，避免每次追加都测量整列气泡的位置。 */
+    @media (prefers-reduced-motion: no-preference) {
+        .chat-stream > .message:last-child {
+            animation: chat-arrive 160ms ease-out;
+        }
+    }
+    @keyframes chat-arrive {
+        from { opacity: 0; transform: translateY(4px); }
+    }
+
     .msglist-move {
         transition: all 0.3s;
     }

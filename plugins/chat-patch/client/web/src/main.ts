@@ -20,7 +20,6 @@ import './assets/css/options.css'
 import './assets/css/sys_notice.css'
 
 import { getPortableFileLang } from './function/utils/systemUtil'
-import { preloadPinyin } from './function/utils/pinyin'
 import { avatarError, isAvatarImage } from './function/utils/avatarUtil'
 
 // 媒体资源由 <img>/<audio> 等元素加载时，失败事件只在前端控制台输出
@@ -65,8 +64,6 @@ app.component('FontAwesomeIcon', FontAwesomeIcon)
 app.mount('#app')
 export default app
 export const uptime = new Date().getTime()
-
-preloadPinyin()
 
 const strList = ['VERSION', 'WELCOME', 'HELLO']
 const colorList = [
