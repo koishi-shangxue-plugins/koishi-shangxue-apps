@@ -28,6 +28,9 @@ export const usage = `
 
 export const Config =
   Schema.intersect([
+    // 兼容旧配置，显式填写的新开关优先。
+    Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+      (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
     Schema.object({
       enablePlugin: Schema.boolean().default(true).description("是否开启插件"),
       onlyHasAt: Schema.boolean().default(true).description("仅在`@机器人`的时候进入逻辑判断（以防止无前缀聊天时 触发提示语）"),
@@ -39,11 +42,11 @@ export const Config =
     }).description('进阶选项'),
 
     Schema.object({
-      loggerinfo: Schema.boolean().default(false).description("日志调试模式"),
+      debugLogging: Schema.boolean().default(false).description("日志调试模式"),
     }).description('开发者选项'),
   ])
 
-export function apply(ctx: Context, config) {
+export function apply(ctx: Context, config: ReturnType<typeof Config>) {
   const logger = ctx.logger('spell-wrong')
 
   // 如果插件未启用，直接返回
@@ -126,7 +129,7 @@ export function apply(ctx: Context, config) {
 
   /*
   // 此部分用于捕获session
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       ctx.middleware(async (session, next) => {
         logInfo("测试中间件：", session.content)
       })
@@ -135,7 +138,7 @@ export function apply(ctx: Context, config) {
   // 获取所有命令及其别名
   function getAllCommands() {
     const commands = [];
-    const commandMap = {};
+    const commandMap: Record<string, { command: import('koishi').Command; aliases: string[] }> = Object.create(null);
 
     for (const command of ctx.$commander._commandList) {
       commands.push(command.name);
@@ -155,10 +158,10 @@ export function apply(ctx: Context, config) {
   }
 
   // 获取命令前缀列表
-  function getCommandPrefixes(session) {
+  function getCommandPrefixes(session: import('koishi').Session) {
     try {
-      // 尝试从不同位置获取前缀配置
-      const prefixes = session.app.koishi.config.prefix || ctx.root.options.prefix || [];
+      // 按当前会话解析动态前缀
+      const prefixes = session.resolve(ctx.root.config.prefix) ?? [];
       return Array.isArray(prefixes) ? prefixes : [prefixes].filter(Boolean);
     } catch (error) {
       logInfo('获取命令前缀出错', error);
@@ -166,9 +169,9 @@ export function apply(ctx: Context, config) {
     }
   }
 
-  function logInfo(...args: any[]) {
-    if (config.loggerinfo) {
-      (logger.info as (...args: any[]) => void)(...args);
+  function logInfo(message: string, ...args: unknown[]) {
+    if (config.debugLogging) {
+      logger.info(message, ...args);
     }
   }
 }

@@ -1,28 +1,23 @@
 import type { Context } from 'koishi';
 import * as koishi from 'koishi';
+import { createRequests } from './requests';
 export const name = 'translation-youdao';
 const logger = new koishi.Logger('translation-youdao');
 
-const translationApis = [
-  {
-  url: 'https://findmyip.net/api/translate.php?text={content}',
-  parseResponse: (data) => data.code === 200 && data.data && data.data.translate_result,
-  },
-  {
-  url: 'https://api.suyanw.cn/api/fanyi2.php?msg={content}',
-  parseResponse: (data) => data.match(/结果：(.*)/),
-  },
-  {
-  url: 'http://hbkgds.com/api/fanyi.php?msg={content}',
-  parseResponse: (data) => data.match(/翻译后：(.*)/),
-  },
-  {
-  url: 'https://api.lolimi.cn/API/qqfy/api.php?msg={content}',
-  parseResponse: (data) => data.match(/翻译内容：(.*)/),
-  },
-];
+export const Config = koishi.Schema.object({
+  debugLogging: koishi.Schema.boolean().default(false).description('启用调试日志'),
+});
 
-var zh_CN_default = {
+function parseJson(response: { code?: number; data?: { translate_result?: unknown } }) {
+  const text = response?.data?.translate_result;
+  if (response?.code === 200 && typeof text === 'string') return text;
+}
+
+function parseText(pattern: RegExp) {
+  return (response: unknown) => typeof response === 'string' ? response.match(pattern)?.[1] : undefined;
+}
+
+const zh_CN_default = {
   commands: {
     "translation-youdao": {
           description: "中英互译",
@@ -46,25 +41,10 @@ var zh_CN_default = {
 };
 
 
-async function translate(ctx, content) {
-  const encodedContent = encodeURIComponent(content.replace(/\n/g, "\\n"));
-  for (const api of translationApis) {
-      try {
-          const response = await ctx.http.get(api.url.replace('{content}', encodedContent));
-          const result = typeof api.parseResponse === 'function' ? api.parseResponse(response) : api.parseResponse;
-          if (result && (Array.isArray(result) ? result[1] : result)) {
-              let finalResult = Array.isArray(result) ? result[1] : result;
-              finalResult = finalResult.replace(/\\\\n/g, "\n").replace(/\\n/g, "\n");
-              return finalResult;
-          }
-      } catch (error) {
-          logger.error(`API request to ${api.url} failed:`, error);
-      }
-  }
-  throw new Error('All translation APIs failed.');
-}
-
-export async function apply(ctx: Context) {
+export function apply(ctx: Context, config: ReturnType<typeof Config>) {
+  const request = createRequests(ctx, message => {
+    if (config.debugLogging) logger.info(message);
+  });
   ctx.i18n.define("zh-CN", zh_CN_default);
   ctx.command('translation-youdao <content:text>')
       .alias('有道翻译')
@@ -74,12 +54,15 @@ export async function apply(ctx: Context) {
               return;
           }
           await session.send(session.text(".translating"));
-          try {
-              const result = await translate(ctx, content);
-              await session.send(session.text(".translation_result") +`\n\n`+ result);
-          } catch (error) {
-              logger.error('Translation failed:', error);
-              await session.send(session.text(".translation_failed"));
-          }
+          const text = encodeURIComponent(content.replace(/\n/g, '\\n'));
+          const result = await request(content, [
+            { url: 'https://findmyip.net/api/translate.php?text=' + text, parse: parseJson },
+            { url: 'https://api.suyanw.cn/api/fanyi2.php?msg=' + text, parse: parseText(/结果：(.*)/) },
+            { url: 'http://hbkgds.com/api/fanyi.php?msg=' + text, parse: parseText(/翻译后：(.*)/) },
+            { url: 'https://api.lolimi.cn/API/qqfy/api.php?msg=' + text, parse: parseText(/翻译内容：(.*)/) },
+          ]);
+          if (!ctx.scope.isActive) return;
+          if (!result) return session.send(session.text('.translation_failed'));
+          await session.send(session.text('.translation_result') + '\n\n' + result.replace(/\\{1,2}n/g, '\n'));
       });
 }

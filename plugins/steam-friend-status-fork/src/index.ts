@@ -18,6 +18,7 @@ import {
   getSteamProfileImg,
 } from "./image";
 import {
+  openUserData,
   setUserNickname,
 } from "./userdata";
 import { initializePluginLogger } from "./logger";
@@ -61,6 +62,9 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     SteamApiKey: Schema.string()
       .description(
@@ -152,7 +156,7 @@ export const Config = Schema.intersect([
       .description("steamstatus")
       .experimental()
       .disabled(),
-    loggerinfo: Schema.boolean().default(false).description("日志调试模式"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式"),
   }).description("开发者设置"),
 ]);
 
@@ -172,11 +176,11 @@ export interface PluginConfig {
   steamIdOffset: number;
   steamWebApiUrl: string;
   steamstatus: Record<string, string>;
-  loggerinfo: boolean;
+  debugLogging: boolean;
 }
 
 export function apply(ctx: Context, config: PluginConfig) {
-  const logger = initializePluginLogger(ctx, config.loggerinfo);
+  const logger = initializePluginLogger(ctx, config.debugLogging);
 
   // 保留旧字段以兼容已有数据库，播报逻辑不再依赖该开关
   ctx.model.extend("channel", {
@@ -199,6 +203,7 @@ export function apply(ctx: Context, config: PluginConfig) {
   );
 
   let disposed = false;
+  const closeUserData = openUserData(ctx);
   const deliveries = new DeliveryStore(ctx.baseDir, config.persistDeliveries !== false,
     (config.deliveryExpiryMinutes ?? 30) * 60000, logger);
   let polling = false;
@@ -247,7 +252,7 @@ export function apply(ctx: Context, config: PluginConfig) {
     disposed = true;
     disposeInterval?.();
     disposeInterval = undefined;
-    return deliveries.stop();
+    return deliveries.stop().finally(closeUserData);
   });
 
   // 指令注册

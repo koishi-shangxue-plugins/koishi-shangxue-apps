@@ -47,6 +47,7 @@ let sequence = Number(localStorage.getItem('chat-patch:sn') ?? 0)
 const pendingConsole = new Map<string, PendingConsoleRequest>()
 let consoleRequestId = 0
 let resolveBootstrapCallback: ((value: SatoriBootstrap) => void) | null = null
+let rejectBootstrapCallback: ((error: Error) => void) | null = null
 let bootstrapTimeout = 0
 
 function getString(value: unknown): string {
@@ -88,15 +89,20 @@ function resolveBootstrap(): Promise<SatoriBootstrap> {
 
   bootstrapPromise = new Promise<SatoriBootstrap>((resolve, reject) => {
     resolveBootstrapCallback = resolve
-    bootstrapTimeout = window.setTimeout(() => {
-      resolveBootstrapCallback = null
-      bootstrapPromise = null
-      reject(new Error('等待 Satori bootstrap 超时'))
-    }, 10000)
+    rejectBootstrapCallback = reject
+    bootstrapTimeout = window.setTimeout(() => failBootstrap('等待 Satori bootstrap 超时'), 10000)
   })
 
-  window.parent.postMessage({ source: 'chat-patch-ready' }, '*')
+  window.parent.postMessage({ source: 'chat-patch-ready' }, window.location.origin)
   return bootstrapPromise
+}
+
+function failBootstrap(message: string) {
+  window.clearTimeout(bootstrapTimeout)
+  rejectBootstrapCallback?.(new Error(message))
+  rejectBootstrapCallback = null
+  resolveBootstrapCallback = null
+  bootstrapPromise = null
 }
 
 function receiveBootstrap(data: Record<string, unknown>) {
@@ -118,13 +124,24 @@ function receiveBootstrap(data: Record<string, unknown>) {
   window.clearTimeout(bootstrapTimeout)
   resolveBootstrapCallback?.(bootstrap)
   resolveBootstrapCallback = null
+  rejectBootstrapCallback = null
 }
 
-window.addEventListener('message', (event) => {
+// 两种连接方式共用控制台响应，不重复解析初始化数据。
+function handleBridge(event: MessageEvent<unknown>) {
+  if (event.source !== window.parent || event.origin !== window.location.origin) return
   const data = getObject(event.data)
-  if (getString(data.source) === 'chat-patch-bootstrap') {
-    receiveBootstrap(data)
-  }
+  if (data.source === 'chat-patch-bootstrap') receiveBootstrap(data)
+  if (data.source === 'chat-patch-bootstrap-error') failBootstrap(getString(data.error))
+  if (data.source === 'chat-patch-response') handleConsoleResponse(data)
+}
+
+window.addEventListener('message', handleBridge)
+import.meta.hot?.dispose(() => {
+  window.removeEventListener('message', handleBridge)
+  failBootstrap('聊天室已重载')
+  for (const pending of pendingConsole.values()) pending.reject(new Error('聊天室已重载'))
+  pendingConsole.clear()
 })
 
 function wsUrl(): string {
@@ -197,15 +214,15 @@ export async function upload(files: File[], bot: { platform: string; selfId: str
 }
 
 export function requestConsole(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
-  const id = ++consoleRequestId
+  const id = String(++consoleRequestId)
   return new Promise((resolve, reject) => {
-    pendingConsole.set(String(id), { resolve, reject })
+    pendingConsole.set(id, { resolve, reject })
     window.parent.postMessage({
       source: 'chat-patch-request',
       id,
       method,
       params,
-    }, '*')
+    }, window.location.origin)
   })
 }
 
@@ -228,7 +245,8 @@ export function connectBackend(
 ): () => void {
   let disposed = false
 
-  const handleMessage = (event: MessageEvent) => {
+  const handleMessage = (event: MessageEvent<unknown>) => {
+    if (event.source !== window.parent || event.origin !== window.location.origin) return
     const data = getObject(event.data)
     if (getString(data.source) !== 'chat-patch-event') return
     const payload = getObject(data.payload)
@@ -289,24 +307,6 @@ export function connect(
   let retry = 0
   let disposed = false
   let lastPongAt = 0
-
-  const handleMessage = (event: MessageEvent) => {
-    if (getString(event.data.source) === 'chat-patch-response') {
-      handleConsoleResponse(getObject(event.data))
-      return
-    }
-    if (getString(event.data.source) === 'chat-patch-bootstrap') {
-      const payload = getObject(event.data.payload)
-      bootstrap = {
-        endpoint: getString(payload.endpoint) || '/satori',
-        token: getString(payload.token),
-        basePath: getString(payload.basePath) || '/chat-patch',
-        blockedPlatforms: Array.isArray(payload.blockedPlatforms)
-          ? payload.blockedPlatforms as SatoriBootstrap['blockedPlatforms']
-          : [],
-      }
-    }
-  }
 
   const open = () => {
     void resolveBootstrap().then((info) => {
@@ -412,14 +412,12 @@ export function connect(
     })
   }
 
-  window.addEventListener('message', handleMessage)
   open()
 
   return () => {
     disposed = true
     window.clearInterval(pingTimer)
     window.clearTimeout(reconnectTimer)
-    window.removeEventListener('message', handleMessage)
     socket?.close()
     socket = null
   }

@@ -329,7 +329,7 @@ export function useChatLayout(state: ChatState, handlers: { closeMsgMenu: () => 
                     limit: HISTORY_PAGE_SIZE,
                     cursor,
                     signal: requests.signal,
-                }).catch(error => {
+                }).catch((error: unknown): undefined => {
                     // 网络故障仍展示已取到的本地页，不提前消费服务端游标。
                     if (!localMsgs.length) throw error
                     return undefined

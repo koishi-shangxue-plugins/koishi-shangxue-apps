@@ -11,6 +11,9 @@ export const usage = `
 `
 
 export const Config: Schema<PluginConfig> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.consoleinfo ?? false }), true).hidden(),
   Schema.object({
     command_name: Schema.string().default('按钮菜单').description('注册的指令名称'),
     file_name_v2: Schema.array(String).role('table').description('存储文件的文件夹名称<br>请依次填写 相对于koishi根目录的 **文件夹** 路径<br>本插件会自动使用对应的文件夹下的 json / markdown / raw 文件来发送消息')
@@ -27,6 +30,6 @@ export const Config: Schema<PluginConfig> = Schema.intersect([
     Allow_INTERACTION_CREATE: Schema.boolean().default(false).description('是否自动执行所有回调按钮内容（通过`session.execute`）'),
   }).description('高级设置'),
   Schema.object({
-    consoleinfo: Schema.boolean().default(false).description('日志调试模式，推荐主动广播时开启，用于查看日志错误'),
+    debugLogging: Schema.boolean().default(false).description('日志调试模式，推荐主动广播时开启，用于查看日志错误'),
   }).description('调试设置'),
 ])

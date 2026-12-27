@@ -3,8 +3,7 @@ import { } from "koishi-plugin-puppeteer"
 import { } from "koishi-plugin-monetary"
 import { } from "koishi-plugin-canvas"
 import type { } from "koishi-plugin-glyph"
-import fs from 'node:fs'
-import path from "node:path"
+import { createOriginalImages } from './utils/original-images'
 
 import { Config } from './config'
 import { usage } from './constants'
@@ -36,21 +35,10 @@ export { usage, Config }
 export function apply(ctx: Context, config: ConfigType) {
   ctx.on('ready', async () => {
 
-    const root = path.join(ctx.baseDir, 'data', 'jrys-prpr')
-    const jsonFilePath = path.join(root, 'OriginalImageURL_data.json')
-
-
-    // 初始化字体
-    await initializeFont(ctx)
-
-    if (!fs.existsSync(root)) {
-      fs.mkdirSync(root, { recursive: true })
-    }
-
-    // 检查并创建 JSON 文件
-    if (!fs.existsSync(jsonFilePath)) {
-      fs.writeFileSync(jsonFilePath, JSON.stringify([]))
-    }
+    const logger = ctx.logger(name)
+    const images = createOriginalImages(ctx, logger)
+    await initializeFont(ctx, logger)
+    if (!ctx.scope.isActive) return
 
     // 扩展数据库模型
     ctx.model.extend("jrysprprdata", {
@@ -91,16 +79,16 @@ export function apply(ctx: Context, config: ConfigType) {
     })
 
     // 日志输出函数
-    function logInfo(...args: any[]) {
-      if (config.consoleinfo) {
-        (ctx.logger.info as (...args: any[]) => void)(...args)
+    function logInfo(...args: unknown[]) {
+      if (config.debugLogging) {
+        logger.info(args.map(String).join(' '))
       }
     }
 
     // 注册获取原图命令
-    registerOriginalImageCommand(ctx, config, jsonFilePath, logInfo)
+    registerOriginalImageCommand(ctx, config, images, logger, logInfo)
 
     // 注册今日运势主命令
-    registerJrysCommand(ctx, config, jsonFilePath, ctx.logger(name), logInfo)
+    registerJrysCommand(ctx, config, images, logger, logInfo)
   })
 }

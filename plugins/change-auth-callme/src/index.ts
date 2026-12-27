@@ -21,6 +21,9 @@ export const usage = `
 `
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     Command: Schema.boolean().description("是否注册指令").default(true),
     Command_Name: Schema.string().description("注册的指令名称").default('changeauth'),
@@ -70,7 +73,7 @@ export const Config = Schema.intersect([
 
   Schema.object({
     delayTime: Schema.number().description("延迟执行时间（毫秒）<br>用于`在前置中间件内部等待user属性加载`").default(1000).min(100).step(100).max(10000),
-    consoleinfo: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
   }).description('调试选项'),
 ])
 
@@ -156,7 +159,7 @@ export function apply(ctx: Context, config: any) {
 
   // 调试日志函数
   function logInfo(message: string) {
-    if (config.consoleinfo) {
+    if (config.debugLogging) {
       ctx.logger.info(message);
     }
   }

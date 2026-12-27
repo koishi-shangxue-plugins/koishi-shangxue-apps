@@ -8,11 +8,11 @@ import type { JrysData, Config } from '../types'
 /**
  * 获取今日运势数据
  */
-export async function getJrys(session: Session, config: Config, logInfo: (...args: any[]) => void, now = new Date()): Promise<JrysData> {
+export async function getJrys(session: Session, config: Config, logInfo: (...args: unknown[]) => void, now = new Date()): Promise<JrysData> {
   const hash = crypto.createHash('sha256')
   // 获取当前时间
   const etime = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime() // 使用当天的0点时间戳
-  let userId
+  let userId: number | string
   // 获取用户ID
   if (!isNaN(Number(session.event.user.id))) {
     userId = session.event.user.id
@@ -36,7 +36,7 @@ export async function getJrys(session: Session, config: Config, logInfo: (...arg
   const seed = parseInt(crypto.createHash('md5').update(seedInput).digest('hex').slice(0, 8), 16)
   const random = new Random(() => (seed / 0xffffffff))
   // 使用 Random.weightedPick 选择运势
-  const weights = {}
+  const weights: Record<string, number> = {}
   fortuneProbabilityTable.forEach(entry => {
     if (entry.Probability > 0) {
       weights[entry.luckValue] = entry.Probability
@@ -45,7 +45,7 @@ export async function getJrys(session: Session, config: Config, logInfo: (...arg
   const fortuneCategory = random.weightedPick(weights)
   const todayJrys = (jrys_json as Record<string, JrysData[]>)[fortuneCategory]
   // 随机选择当前幸运值类别下的一个文案
-  const randomIndex = Math.floor(Math.abs((((etime / 100000) * userId % 1000001) * 2333) % todayJrys.length))
+  const randomIndex = Math.floor(Math.abs((((etime / 100000) * Number(userId) % 1000001) * 2333) % todayJrys.length))
   logInfo(`今日运势文案:\n ${JSON.stringify(todayJrys[randomIndex], null, 2)}`)
   return todayJrys[randomIndex]
 }

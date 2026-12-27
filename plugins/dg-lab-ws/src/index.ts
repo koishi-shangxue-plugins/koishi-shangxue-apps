@@ -25,5 +25,7 @@ export function apply(ctx: Context, config: Config) {
     logger.warn('监听端口无效')
     return
   }
-  new WsServer(ctx, port, logger)
+  new WsServer(ctx, port, logger, (message, ...args) => {
+    if (config.debugLogging) logger.info(message, ...args)
+  })
 }

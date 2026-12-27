@@ -5,25 +5,30 @@ import { createFurryCodec, type FurryCodec, type FurryCodecConfig } from './shou
 export const name = 'furry-encode-decode'
 
 export interface Config {
-  loggerinfo: boolean
+  debugLogging: boolean
   encryptMethod: 'legacy' | 'msbt' | 'custom'
   customCodebook: string
 }
 
-export const Config: Schema<Config> = Schema.object({
-  loggerinfo: Schema.boolean().default(false).description('调试日志开关'),
-  encryptMethod: Schema.union([
-    Schema.const('legacy').description('嗷呜啊~'),
-    Schema.const('msbt').description('呃嗯！呼～❤呃啊～哼！！呃嗯哈嗯～啊'),
-    Schema.const('custom').description('自定义'),
-  ]).role('radio').default('legacy').description('加密方式'),
-  customCodebook: Schema.string().default('嗷呜啊~').description('自定义加密字符串，必须是 4 个不重复字符'),
-})
+export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+  Schema.object({
+    debugLogging: Schema.boolean().default(false).description('调试日志开关'),
+    encryptMethod: Schema.union([
+      Schema.const('legacy').description('嗷呜啊~'),
+      Schema.const('msbt').description('呃嗯！呼～❤呃啊～哼！！呃嗯哈嗯～啊'),
+      Schema.const('custom').description('自定义'),
+    ]).role('radio').default('legacy').description('加密方式'),
+    customCodebook: Schema.string().default('嗷呜啊~').description('自定义加密字符串，必须是 4 个不重复字符'),
+  }),
+])
 
 const logger = new Logger('furry-encode-decode')
 
 function logDebug(config: Config, message: string, error?: unknown) {
-  if (!config.loggerinfo) return
+  if (!config.debugLogging) return
   if (error !== undefined) {
     logger.info(`${message}: %o`, error)
     return

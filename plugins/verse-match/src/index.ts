@@ -30,7 +30,7 @@ export async function apply(ctx: Context) {
             }
         });
 
-    function extractCouplet(htmlContent) {
+    function extractCouplet(htmlContent: string) {
         const regex = /下联：(.+?)<\/p>/;
         const match = regex.exec(htmlContent);
         return match ? match[1].trim() : null;

@@ -14,7 +14,7 @@ export const inject = {
 }
 
 export function apply(ctx: Context, config: Config) {
-  const logger = new PluginLogger(new Logger('bilibili-videolink-analysis'), config.loggerinfo)
+  const logger = new PluginLogger(new Logger('bilibili-videolink-analysis'), config.debugLogging)
   const api = new BilibiliApi(ctx, config.userAgent, config.requestMode, logger)
   const rateLimiter = new VideoRateLimiter(ctx, config)
   const service = new VideoParseService(ctx, config, api, logger, rateLimiter)

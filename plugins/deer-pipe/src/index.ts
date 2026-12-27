@@ -98,7 +98,10 @@ export const usage = `
 在未指定 callme 插件的名称的时候，默认使用 适配器的username，或者userid
 `;
 
-export const Config: Schema = Schema.intersect([
+export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ logInfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.logInfo != null ? { debugLogging: data.logInfo } : {}, true).hidden(),
   Schema.object({
     maximum_helpsignin_times_per_day: Schema.number().description('每日帮助别人签到次数上限（不受重复签到开关控制）').default(5).min(1),
     enable_deerpipe: Schema.boolean().description('开启后，允许重复签到<br>关闭后就没有重复签到的玩法').default(false),
@@ -244,7 +247,7 @@ export const Config: Schema = Schema.intersect([
   ]),
 
   Schema.object({
-    logInfo: Schema.boolean().description('启用调试日志输出模式').default(false).experimental(),
+    debugLogging: Schema.boolean().description('启用调试日志输出模式').default(false).experimental(),
   }).description('开发者选项'),
 ]);
 
@@ -266,7 +269,9 @@ declare module 'koishi' {
   }
 }
 
-export async function apply(ctx: Context, config) {
+export type PluginConfig = ReturnType<typeof Config>;
+
+export async function apply(ctx: Context, config: PluginConfig) {
   ctx.on('ready', async () => {
     ctx.model.extend('deerpipe', {
       userid: 'string', // 用户ID
@@ -360,8 +365,8 @@ export async function apply(ctx: Context, config) {
       }
     };
     ctx.i18n.define("zh-CN", zh_CN_default);
-    function logInfo(message) {
-      if (config.logInfo) {
+    function logInfo(message: unknown) {
+      if (config.debugLogging) {
         ctx.logger.info(message);
       }
     }

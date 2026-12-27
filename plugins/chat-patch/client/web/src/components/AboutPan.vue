@@ -74,7 +74,7 @@
     import DepPan from './DepPan.vue'
 import packageInfo from '../../package.json'
 
-    import { markRaw, onMounted, ref } from 'vue'
+    import { markRaw, onMounted, onScopeDispose, ref } from 'vue'
     import { openLink, sendStatEvent, showReleaseHistory } from '../function/utils/appUtil'
     import { ContributorElem } from '../function/elements/system'
 
@@ -96,14 +96,15 @@ import packageInfo from '../../package.json'
 
     const trueLang = ref('zh-CN')
     const constList = ref<ContributorElem[]>([])
-    const sponsorList = ref<{
+    interface Sponsor {
         current_plan: string,
         last_pay_time: string,
         user: {
             name: string,
             avatar: string
         }
-    }[]>([])
+    }
+    const sponsorList = ref<Sponsor[]>([])
 
     function dependencies() {
         uiStore.popBoxList = []
@@ -120,17 +121,19 @@ import packageInfo from '../../package.json'
         sendStatEvent('click_statistics', { name: 'visit_github' })
     }
 
+    const requests = new AbortController()
+    onScopeDispose(() => requests.abort())
+
     onMounted(() => {
         library.add(faClockRotateLeft)
-        window.onload = async () => {
-            trueLang.value = getTrueLang()
-        }
+        trueLang.value = getTrueLang()
         const superThanks = ['doodlehuang']
         // 加载贡献者信息
         if(import.meta.env.VITE_APP_REPO_NAME) {
-            fetch(`https://api.github.com/repos/${import.meta.env.VITE_APP_REPO_NAME}/contributors`)
+            fetch(`https://api.github.com/repos/${import.meta.env.VITE_APP_REPO_NAME}/contributors`, { signal: requests.signal })
                 .then((response) => response.json())
                 .then((data: { [key: string]: string }[]) => {
+                    if (requests.signal.aborted || !Array.isArray(data)) return
                     for (let i = 0; i < data.length; i++) {
                         constList.value.push({
                             url: data[i].avatar_url,
@@ -141,15 +144,15 @@ import packageInfo from '../../package.json'
                             isSuperThakns: superThanks.includes(data[i].login),
                         })
                     }
-                })
+                }).catch(() => {})
         }
         // 加载赞助者信息
         if(import.meta.env.VITE_APP_SPONSORS_DATA_API) {
-            fetch(import.meta.env.VITE_APP_SPONSORS_DATA_API)
+            fetch(import.meta.env.VITE_APP_SPONSORS_DATA_API, { signal: requests.signal })
                 .then((response) => response.json())
-                .then((data: { [key: string]: string }) => {
-                    sponsorList.value = data.list as any
-                })
+                .then((data: { list?: Sponsor[] }) => {
+                    if (!requests.signal.aborted && Array.isArray(data?.list)) sponsorList.value = data.list
+                }).catch(() => {})
         }
     })
 </script>

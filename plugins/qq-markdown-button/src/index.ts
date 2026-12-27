@@ -18,7 +18,7 @@ export const inject = {
 export { Config, usage }
 
 export function apply(ctx: Context, config: PluginConfig) {
-  const logger = createLogger(ctx, config.consoleinfo)
+  const logger = createLogger(ctx, config.debugLogging)
   const baseDir = resolveBaseDir(ctx.baseDir, config.file_name_v2)
   const templateRoot = path.resolve(__dirname, '..', 'qq')
 

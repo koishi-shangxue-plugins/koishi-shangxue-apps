@@ -365,7 +365,7 @@
 </template>
 
 <script setup lang="ts">
-import { markRaw, onMounted, ref, toRaw, useTemplateRef, watch } from 'vue'
+import { markRaw, onMounted, onScopeDispose, ref, toRaw, useTemplateRef, watch } from 'vue'
 import Option, { run, runASWEvent as save, checkDefault, runAS } from '../../function/option'
 import { BrowserInfo, detect } from 'detect-browser'
 import { getDeviceType } from '../../function/utils/systemUtil'
@@ -430,10 +430,13 @@ onMounted(() => {
         },
     )
     // 获取当前使用的图标
-    const Onebot = (window.Capacitor as any)?.Plugins?.Onebot
+    const Onebot = backend.function && 'plugins' in backend.function ? backend.function.plugins.Onebot : undefined
     if (Onebot) {
-        Onebot.addListener('onebot:icon', (data: any) => {
+        const listener: Promise<{ remove(): Promise<void> }> = Onebot.addListener('onebot:icon', (data: { name: string }) => {
             usedIcon.value = data.name.replace('AppIcon', '')
+        })
+        onScopeDispose(() => {
+            void Promise.resolve(listener).then(handle => handle?.remove()).catch(() => {})
         })
         Onebot.getUsedIcon()
     }
@@ -724,16 +727,16 @@ function isMobile() {
 }
 
 function getIconList() {
-    const iconList = import.meta.glob('../../assets/img/icons/*.png', { eager: true })
-    const iconListInfo = [] as { name: string, icon: any }[]
+    const iconList = import.meta.glob<string>('../../assets/img/icons/*.png', { eager: true, import: 'default' })
+    const iconListInfo: { name: string, icon: string }[] = []
     Object.keys(iconList).forEach((key: string) => {
         const name = key.split('/').pop()?.split('.')[0]
         const iconName = name?.replace('AppIcon', '')
         if( name && name.indexOf('AppIcon') >= 0 && iconName != undefined) {
             if(!settingsStore.darkMode && !iconName.endsWith('Dark')) {
-                iconListInfo.push({ name: iconName, icon: (iconList[key] as any).default })
+                iconListInfo.push({ name: iconName, icon: iconList[key] })
             } else if(settingsStore.darkMode && iconName.endsWith('Dark')) {
-                iconListInfo.push({ name: iconName.replace('Dark', ''), icon: (iconList[key] as any).default })
+                iconListInfo.push({ name: iconName.replace('Dark', ''), icon: iconList[key] })
             }
         }
     })

@@ -1,7 +1,7 @@
 import { Context, Logger, Schema, Session, h, sleep } from 'koishi'
 import { } from 'koishi-plugin-puppeteer'
 
-import { readFileSync } from 'node:fs'
+import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
 export const name = 'mahoshojo-generator'
@@ -80,10 +80,13 @@ export interface Config {
   commandName2: string
   responseTimeout: number
   privateOnly?: boolean;
-  loggerinfo?: boolean;
+  debugLogging?: boolean;
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     commandName: Schema.string().default("魔女审判").description("插件父级指令"),
     commandName1: Schema.string().default("生成").description("`开始生成`的指令名称"),
@@ -97,7 +100,7 @@ export const Config: Schema<Config> = Schema.intersect([
   }).description("进阶设置"),
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description("日志调试模式").experimental(),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式").experimental(),
   }).description("调试设置"),
 ])
 
@@ -110,7 +113,11 @@ export function apply(ctx: Context, config: Config) {
       currentIndex: number;
     }>();
 
+    let template: Promise<string> | undefined;
+    const lifecycle = new AbortController();
     ctx.on('dispose', () => {
+      lifecycle.abort();
+      template = undefined;
       for (const task of generationSessions.values()) task.controller.abort();
       generationSessions.clear();
     });
@@ -156,7 +163,7 @@ export function apply(ctx: Context, config: Config) {
         }
         const controller = new AbortController();
         const { signal } = controller;
-        const task = { controller, answers: [], currentIndex: 0 };
+        const task = { controller, answers: new Array<string>(), currentIndex: 0 };
         generationSessions.set(userId, task);
         try {
           await session.send(session.text('.welcome', [`${config.commandName}.${config.commandName2}`]));
@@ -169,7 +176,7 @@ export function apply(ctx: Context, config: Config) {
           const characterData = await generateCharacter(ctx, answers, signal);
           if (signal.aborted) return;
           if (!characterData) return session.text('.generation_failed');
-          const imageBuffer = await renderCharacterCard(ctx, characterData);
+          const imageBuffer = await renderCharacterCard(ctx, characterData, signal);
           if (signal.aborted) return;
           if (!imageBuffer) return session.text('.render_failed');
           await session.send(session.text('.generation_complete'));
@@ -282,20 +289,29 @@ export function apply(ctx: Context, config: Config) {
       }
     }
 
-    async function renderCharacterCard(ctx: Context, characterData: CharacterData): Promise<Buffer | null> {
+    async function renderCharacterCard(ctx: Context, characterData: CharacterData, signal: AbortSignal): Promise<Buffer | null> {
       try {
-        const htmlContent = generateHTML(characterData);
+        const htmlContent = await generateHTML(characterData);
+        if (signal.aborted) return null;
         if (!htmlContent) {
           ctx.logger.error('角色卡片生成失败: htmlContent: ', htmlContent);
           return null;
         }
         const page = await ctx.puppeteer.page();
+        // 取消命令与正常结束共用同一次页面释放
+        let closing: Promise<void> | undefined;
+        const close = () => closing ??= page.close().catch((error: unknown) => {
+          if (!signal.aborted) ctx.logger.warn('关闭角色卡片页面失败', error);
+        });
+        signal.addEventListener('abort', close, { once: true });
         try {
+          if (signal.aborted) return null;
           await page.setContent(htmlContent);
           await page.setViewport({ width: 900, height: 1200 });
 
           // 等待加载
           await sleep(1000);
+          if (signal.aborted) return null;
 
           const element = await page.$('.fade-in');
           if (!element) {
@@ -315,49 +331,55 @@ export function apply(ctx: Context, config: Config) {
 
           return screenshot as Buffer;
         } finally {
-          await page.close();
+          signal.removeEventListener('abort', close);
+          await close();
         }
 
       } catch (error) {
-        ctx.logger.error('角色卡片生成失败:', error);
+        if (!signal.aborted) ctx.logger.error('角色卡片生成失败:', error);
         return null;
       }
     }
 
-    function generateHTML(data: CharacterData): string {
+    async function generateHTML(data: CharacterData): Promise<string | null> {
       try {
         const templatePath = resolve(__dirname, '../data/template.html');
-        let htmlContent = readFileSync(templatePath, 'utf-8');
+        // 并发请求共享模板读取，失败后允许重试
+        template ??= readFile(templatePath, { encoding: 'utf-8', signal: lifecycle.signal }).catch(error => {
+          template = undefined;
+          throw error;
+        });
+        let htmlContent = await template;
 
         const appearanceText = [
           data.appearance.outfit,
           data.appearance.accessories,
           data.appearance.colorScheme,
           data.appearance.overallLook
-        ].filter(text => text && text.trim()).join('<br>');
+        ].filter(text => text && text.trim()).map(escapeHtml).join('<br>');
 
         const analysisText = [
           data.analysis.personalityAnalysis,
           data.analysis.abilityReasoning,
           data.analysis.predictionBasis
-        ].filter(text => text && text.trim()).join('<br><br>');
+        ].filter(text => text && text.trim()).map(escapeHtml).join('<br><br>');
 
         // 正则替换占位符
         htmlContent = htmlContent
-          .replace(/在这里输入姓名/g, escapeHtml(data.name))
-          .replace(/在这里输入外貌/g, appearanceText)
-          .replace(/在这里输入魔法/g, escapeHtml(data.magic))
-          .replace(/在这里输入故事/g, escapeHtml(data.background))
-          .replace(/在这里输入性格/g, escapeHtml(data.habits))
-          .replace(/在这里输入原罪/g, escapeHtml(data.originalSin))
-          .replace(/在这里输入死亡原因/g, escapeHtml(data.death))
-          .replace(/在这里输入犯罪手法/g, escapeHtml(data.howto))
-          .replace(/在这里输入处刑/g, escapeHtml(data.reason));
+          .replace(/在这里输入姓名/g, () => escapeHtml(data.name))
+          .replace(/在这里输入外貌/g, () => appearanceText)
+          .replace(/在这里输入魔法/g, () => escapeHtml(data.magic))
+          .replace(/在这里输入故事/g, () => escapeHtml(data.background))
+          .replace(/在这里输入性格/g, () => escapeHtml(data.habits))
+          .replace(/在这里输入原罪/g, () => escapeHtml(data.originalSin))
+          .replace(/在这里输入死亡原因/g, () => escapeHtml(data.death))
+          .replace(/在这里输入犯罪手法/g, () => escapeHtml(data.howto))
+          .replace(/在这里输入处刑/g, () => escapeHtml(data.reason));
 
         return htmlContent;
 
       } catch (error) {
-        ctx.logger.error('读取HTML模板失败:', error);
+        if (!lifecycle.signal.aborted) ctx.logger.error('读取HTML模板失败:', error);
         return null;
       }
     }
@@ -371,9 +393,9 @@ export function apply(ctx: Context, config: Config) {
         .replace(/'/g, '&#39;');
     }
 
-    function logInfo(...args: any[]) {
-      if (config.loggerinfo) {
-        (logger.info as (...args: any[]) => void)(...args);
+    function logInfo(message: string, ...args: unknown[]) {
+      if (config.debugLogging) {
+        logger.info(message, ...args);
       }
     }
   })

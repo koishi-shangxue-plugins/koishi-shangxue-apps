@@ -33,9 +33,10 @@
 
 <script lang="ts" setup>
 import { computed, inject, ref } from 'vue';
+import type { Config } from '../src/types';
 
-const local = inject('manager.settings.local', ref({ name: '' })) as any;
-const config = inject('manager.settings.config', ref({})) as any;
+const local = inject('manager.settings.local', ref({ name: '' }));
+const config = inject('manager.settings.config', ref<Config>({}));
 
 // 插件的预期名称 包名
 const PLUGIN_NAME = 'koishi-plugin-adapter-nextchat';

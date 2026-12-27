@@ -16,7 +16,7 @@ const { compData, pos } = defineProps<TooltipInfo<T>>()
 
 const model = defineModel()
 
-const body = useTemplateRef('body')
+const body = useTemplateRef<{ $el: unknown }>('body')
 
 const posInfo = shallowReactive({
     x: 0,
@@ -28,7 +28,8 @@ onMounted(async ()=>{
     posInfo.x = pos.x
     posInfo.y = pos.y
     // 高度
-    const el = (body.value as any).$el as HTMLElement
+    const el = body.value.$el
+    if (!(el instanceof HTMLElement)) return
     const panHeight = el.clientHeight
     if (pos.y < panHeight + 20) {
         posInfo.y = panHeight + 20

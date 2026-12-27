@@ -99,7 +99,7 @@
                             <font-awesome-icon :icon="['fas', 'download']"
                                 @click.stop="downloadCanvas" />
                             <font-awesome-icon :icon="['fas', 'clipboard']"
-                                @click.stop="editCopy" />
+                                @click.stop="copy" />
                             <hr>
                             <font-awesome-icon :icon="['fas', 'xmark']"
                                 @click.stop="editExit" />
@@ -177,8 +177,9 @@
 
 <script setup lang="ts">
 import { PopInfo, PopType } from '../function/base'
-import { useViewerMotion, type EditToolType } from './useViewerMotion'
-import { Img } from '../function/model/img'
+import { useViewerMotion } from './useViewerMotion'
+import { colorMap, lineWidthList, useViewerDrawing } from './useViewerDrawing'
+import { useViewerImage, exportViewerImage } from './useViewerImage'
 import { copyToClipboard } from '../function/utils/systemUtil'
 import {
 	downloadFile,
@@ -192,32 +193,16 @@ import {
 import { i18n } from '../main'
 import {
     computed,
-    onBeforeUnmount,
+    onScopeDispose,
     shallowReactive,
     shallowRef,
-    toRaw,
+    watch,
     useTemplateRef,
 } from 'vue'
-import { backend } from '../runtime/backend'
 import { useUIStore } from '../state/ui'
 
 const uiStore = useUIStore()
 
-
-const colorMap = {
-    'red': '#F0534C',
-    'yellow': '#FDC700',
-    'green': '#04C160',
-    'blue': '#0EAFFF',
-    'purple': '#6566F4',
-    'black': '#000000',
-    'white': '#ffffff',
-}
-const lineWidthList = [3, 5, 10, 15, 20]
-
-type Color = keyof typeof colorMap
-
-const currentImg = shallowRef<Img | undefined>()
 const modify = shallowReactive({
     rotate: 0,
     scale: 1,
@@ -227,10 +212,10 @@ const modify = shallowReactive({
 const { vw, vh } = useViewportUnits()
 
 const canvas = useTemplateRef('canvas')
-const prev = computed(() => currentImg.value?.prev)
-const next = computed(() => currentImg.value?.next)
-const currentColor = computed(() => toolConfig[currentTool.value].color)
-const currentLineWidth = computed(() => toolConfig[currentTool.value].width)
+const {
+    currentImg, currentImgInfo, loading, canCors, prev, next,
+    open, openBySrc, editMode, close,
+} = useViewerImage(resetView, resetModify)
 const viewerTransformStyle = computed(() => ({
     '--x': modify.x + 'px',
     '--y': modify.y + 'px',
@@ -239,21 +224,8 @@ const viewerTransformStyle = computed(() => ({
     '--width': currentImgInfo.value?.width + 'px',
     '--height': currentImgInfo.value?.height + 'px',
 }))
-const loading = shallowRef(true)
 const edit = shallowRef(false)
 const dragging = shallowRef(false)
-const currentImgInfo = shallowRef<{
-    width: number,                          // 图片实际宽度
-    height: number,                         // 图片实际高度
-    dom: HTMLImageElement,                  // 图片原始dom
-    editMode: false,                        // 是否为编辑模式
-} | {
-    width: number,                          // 图片实际宽度
-    height: number,                         // 图片实际高度
-    dom: HTMLImageElement,                  // 图片原始dom
-    editMode: true,                         // 是否为编辑模式
-    editPromise: (data: string) => void,    // 编辑完成回调
-        } | undefined>(undefined)
 const mouseMoveInfo = shallowRef<{
     x: number,
     y: number,
@@ -265,100 +237,27 @@ const changeViewerCssName = shallowRef('next')
 
 const forceShowButton = shallowRef(false)
 
-let canCors: boolean = false
-const corsTimer = setTimeout(()=>{
-    canCors = !backend.isWeb()
-}, 10)
-
-const currentTool = shallowRef<EditToolType>('hand')
-const toolConfig = {
-    pen: shallowReactive({
-        color: 'red',
-        width: 5,
-    }),
-    rect: shallowReactive({
-        color: 'red',
-        fill: false,
-        width: 5,
-    }),
-}
+const {
+    currentTool, currentColor, currentLineWidth, toolConfig, drawingTools,
+    switchTool, selectColor, selectLineWidth, editUndo, resetDrawing,
+} = useViewerDrawing(canvas, getPos)
 
 const $t = i18n.global.t
 
-//#region == 公开函数 ===============================================
-/**
- * 打开一张图片预览
- * @param img 图片节点
- */
-function open(img: Img) {
-    currentImg.value = toRaw(img)
-    init()
-}
+// 通过模板引用等待画布挂载，兼容切图过渡动画。
+watch([canvas, currentImgInfo], ([element, info]) => {
+    if (element && info?.editMode && !edit.value) editImg()
+}, { flush: 'post' })
 
-function openBySrc(img: Img, src: string) {
-    currentImg.value = toRaw(img)
-    const target = currentImg.value.getBySrc(src)
-    if (!target) {
-        currentImg.value = new Img(src)
-        init()
-        return
-    }
-    currentImg.value = toRaw(target)
-    init()
-}
-
-/**
- * 编辑一张图片
- * @param dataurl 图片url
- * @returns 编辑完成后的dataurl
- */
-let cancelEdit: (() => void) | undefined
-let editTimer: ReturnType<typeof setTimeout> | undefined
-onBeforeUnmount(() => {
-    clearTimeout(corsTimer)
+function resetView() {
     clearTimeout(moveTimeout.value)
-    cancelEdit?.()
-    currentImg.value = undefined
-})
-
-async function editMode(dataurl: string): Promise<string> {
-    cancelEdit?.()
-    let r!: (dataurl: string) => void
-    const promise = new Promise<string>(resolve => {
-        r = resolve
-    })
-    currentImg.value = new Img(dataurl)
-
-    const img = new Image()
-    // 先等图片就绪，避免编辑器以零尺寸启动。
-    cancelEdit = () => {
-        clearTimeout(editTimer)
-        img.onload = null
-        img.onerror = null
-        cancelEdit = undefined
-        r(dataurl)
-    }
-    img.onerror = () => {
-        cancelEdit?.()
-        close()
-    }
-    img.onload = () => {
-        currentImgInfo.value = {
-            width: img.width,
-            height: img.height,
-            dom: img,
-            editMode: true,
-            editPromise: r,
-        }
-        mouseMoveInfo.value = undefined
-        loading.value = false
-        resetModify()
-        editTimer = setTimeout(editImg, 0)
-    }
-    img.src = dataurl
-    return promise
+    moveTimeout.value = undefined
+    mouseMoveInfo.value = undefined
+    dragging.value = false
+    forceShowButton.value = false
+    edit.value = false
+    resetDrawing()
 }
-//#endregion
 
 /**
  * 重置变形参数
@@ -406,47 +305,6 @@ function stdFit() {
     if (scale < 1)
         modify.scale = scale
 }
-/**
- * 初始化参数
- */
-function init() {
-    if (!currentImg.value) return
-    cancelEdit?.()
-    const img = new Image()
-    const target = currentImg.value
-    const loadFinish = () => {
-        if (currentImg.value !== target) return
-        loading.value = false
-        currentImgInfo.value = {
-            width: img.width,
-            height: img.height,
-            dom: img,
-            editMode: false,
-        }
-
-        resetModify()
-    }
-    if (canCors)
-        img.crossOrigin = 'anonymous'
-
-    if(backend.type === 'capacitor' && backend.function && 'plugins' in backend.function && 'CapacitorHttp' in backend.function.plugins) {
-        const capacitorHttp = backend.function.plugins.CapacitorHttp
-        capacitorHttp.get({
-            url: currentImg.value.src,
-            responseType: 'blob',
-        }).then((r: any) => {
-            img.src = 'data:image/png;base64,' + r.data
-        }).catch(() => {
-            img.src = currentImg.value?.src || ''
-        })
-    } else {
-        img.src = currentImg.value.src
-    }
-
-    img.onload = loadFinish
-    loading.value = true
-    mouseMoveInfo.value = undefined
-}
 function closeClick() {
     // 太容易误触了,干脆编辑模式禁止通过这样退出吧
     if(edit.value) return
@@ -456,12 +314,6 @@ function escClose() {
     if(edit.value) editExit()
     else close()
 }
-function close() {
-    if (edit.value) editExit()
-    cancelEdit?.()
-    currentImg.value = undefined
-    forceShowButton.value = false
-}
 //#region == 顶部按钮 ===============================================
 /**
  * 下一张图片
@@ -469,8 +321,7 @@ function close() {
 function nextImg() {
     if (!next.value) return
     changeViewerCssName.value = 'next'
-    currentImg.value = currentImg.value?.next
-    init()
+    open(next.value)
 }
 /**
  * 上一张图片
@@ -478,31 +329,21 @@ function nextImg() {
 function prevImg() {
     if (!prev.value) return
     changeViewerCssName.value = 'prev'
-    currentImg.value = currentImg.value?.prev
-    init()
+    open(prev.value)
 }
 /**
  * 下载图片
  */
-async function download() {
-    if (canCors) {
-        const data = await getBlob()
-        if (!data) {
-            new PopInfo().add(PopType.ERR, $t('下载失败'))
-            return
-        }
-        downloadFile(URL.createObjectURL(data), 'img.png', () => undefined, () => undefined)
-    }else {
-        if (!currentImg.value) return
-        downloadFile(currentImg.value.src, 'img.png', () => undefined, () => undefined)
-    }
+function download() {
+    if (canCors.value) return downloadCanvas()
+    if (currentImg.value) downloadFile(currentImg.value.src, 'img.png', () => undefined, () => undefined)
 }
 /**
  * 复制图片
  */
 async function copy() {
     const blob = await getBlob()
-    await copyBlob(blob)
+    if (!disposed) await copyBlob(blob)
 }
 /**
  * 设置旋转角度
@@ -523,99 +364,65 @@ function editImg() {
     if (!ctx) return
 
     edit.value = true
-
-    canvas.value!.width = currentImgInfo.value.width
-    canvas.value!.height = currentImgInfo.value.height
-    ctx.drawImage(currentImgInfo.value?.dom, 0, 0)
+    ctx.canvas.width = currentImgInfo.value.width
+    ctx.canvas.height = currentImgInfo.value.height
+    ctx.drawImage(currentImgInfo.value.dom, 0, 0)
 
     switchTool('pen')
 }
 //#endregion
 
 //#region == 编辑按钮 ===============================================
-let editHistory: ImageData[] = []
-/**
- * 颜色选择
- * @param color 颜色
- */
-function selectColor(color: Color) {
-    if (currentTool.value === 'hand') return
-    toolConfig[currentTool.value].color = color
-}
-
-/**
- * 选择线条宽度
- * @param width 宽度
- */
-function selectLineWidth(width: number) {
-    if (currentTool.value === 'hand') return
-    toolConfig[currentTool.value].width = width
-}
-/**
- * 切换编辑工具
- * @param tool
- */
-function switchTool(tool: EditToolType) {
-    currentTool.value = tool
-}
-/**
- * 撤销
- */
-function editUndo() {
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx || editHistory.length === 0) return
-    const last = editHistory.pop()
-    if (last) ctx.putImageData(last, 0, 0)
-}
 /**
  * 下载
  */
+const downloads = new Set<() => void>()
+let disposed = false
+onScopeDispose(() => {
+    disposed = true
+    for (const release of downloads) release()
+})
 async function downloadCanvas() {
     const data = await getBlob()
+    if (disposed) return
     if (!data) {
         new PopInfo().add(PopType.ERR, $t('下载失败'))
         return
     }
-    downloadFile(URL.createObjectURL(data), 'img.png', () => undefined, () => undefined)
+    const url = URL.createObjectURL(data)
+    let cleanup: (() => void) | undefined
+    const release = () => {
+        if (!downloads.delete(release)) return
+        URL.revokeObjectURL(url)
+        cleanup?.()
+    }
+    downloads.add(release)
+    try {
+        cleanup = downloadFile(url, 'img.png', () => undefined, () => undefined, release)
+    } catch {
+        release()
+        new PopInfo().add(PopType.ERR, $t('下载失败'))
+    }
 }
 /**
  * 退出编辑
  */
 function editExit() {
     edit.value = false
-    currentTool.value = 'hand'
-    editHistory = []
+    resetDrawing()
 
     // 如果是编辑模式打开的图片，返回结果
-    const info = currentImgInfo.value
-    if (info?.editMode) {
-        const src = currentImg.value?.src ?? ''
-        info.editPromise(src)
-        close()
-    }
+    if (currentImgInfo.value?.editMode) close()
 }
 /**
  * 接受编辑结果
  */
 function editFinish() {
     edit.value = false
-    currentTool.value = 'hand'
-    editHistory = []
+    resetDrawing()
 
     // 如果是编辑模式打开的图片，返回结果
-    if (currentImgInfo.value?.editMode) {
-        const dataurl = canvas.value!.toDataURL('image/png')
-        currentImgInfo.value.editPromise(dataurl)
-        close()
-    }
-}
-/**
- * 复制编辑结果
- */
-async function editCopy() {
-    // 复制到剪切板
-    const blob = await getBlob()
-    await copyBlob(blob)
+    if (currentImgInfo.value?.editMode) close(canvas.value?.toDataURL('image/png'))
 }
 //#endregion
 
@@ -629,8 +436,7 @@ const {
     modify, vw, vh, loading, dragging, currentImgInfo, forceShowButton, currentTool, mouseMoveCheck,
     tools: {
         hand: { down: handMouseDown, move: handMouseMove, up: handMouseUp },
-        pen: { down: penMouseDown, move: penMouseMove, up: penMouseUp },
-        rect: { down: rectMouseDown, move: rectMouseMove, up: rectMouseUp },
+        ...drawingTools,
     },
 })
 
@@ -648,95 +454,6 @@ function handMouseMove(x: number, y: number) {
 function handMouseUp(_x: number, _y: number) {
     if (!mouseMoveInfo.value) return
     mouseMoveInfo.value = undefined
-}
-
-let penLastPoint: {x: number, y: number} | undefined
-
-function penMouseDown(x: number, y: number) {
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-
-    saveEditHistory()
-    const point = getPos(x, y)
-
-    // 结尾有圆，开头再补一个圆，好看
-    ctx.fillStyle = currentColor.value
-    ctx.strokeStyle = currentColor.value
-    ctx.lineWidth = currentLineWidth.value
-    ctx.beginPath()
-    ctx.arc(point.x, point.y, currentLineWidth.value / 2, 0, Math.PI * 2)
-    ctx.fill()
-    penLastPoint = point
-}
-function penMouseMove(x: number, y: number) {
-    if (!penLastPoint) return
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    const point = getPos(x, y)
-    ctx.beginPath()
-    ctx.moveTo(penLastPoint.x, penLastPoint.y)
-    ctx.lineTo(point.x, point.y)
-    ctx.stroke()
-    // 末端整个圆，防止连接处出现裂缝
-    ctx.beginPath()
-    ctx.arc(point.x, point.y, currentLineWidth.value / 2, 0, Math.PI * 2)
-    ctx.fill()
-    penLastPoint = point
-}
-function penMouseUp(x: number, y: number) {
-    if (!penLastPoint) return
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    const point = getPos(x, y)
-    ctx.beginPath()
-    ctx.moveTo(penLastPoint.x, penLastPoint.y)
-    ctx.lineTo(point.x, point.y)
-    ctx.stroke()
-    // 末端整个圆，防止连接处出现裂缝
-    ctx.beginPath()
-    ctx.arc(point.x, point.y, currentLineWidth.value / 2, 0, Math.PI * 2)
-    ctx.fill()
-    penLastPoint = undefined
-}
-
-let rectStartPoint: {x: number, y: number} | undefined
-function rectMouseDown(x: number, y: number) {
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    saveEditHistory()
-    ctx.lineWidth = currentLineWidth.value
-    ctx.fillStyle = currentColor.value
-    ctx.strokeStyle = currentColor.value
-    const point = getPos(x, y)
-    rectStartPoint = point
-}
-function rectMouseMove(x: number, y: number) {
-    if (!rectStartPoint) return
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    const point = getPos(x, y)
-    const lastImg = editHistory.at(-1)
-    if (!lastImg) return
-    ctx.putImageData(lastImg, 0, 0)
-    ctx.beginPath()
-    ctx.rect(rectStartPoint.x, rectStartPoint.y, point.x - rectStartPoint.x, point.y - rectStartPoint.y)
-    ctx.stroke()
-}
-function rectMouseUp(x: number, y: number) {
-    if (!rectStartPoint) return
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    const lastImg = editHistory.at(-1)
-    if (!lastImg) return
-    ctx.putImageData(lastImg, 0, 0)
-    const point = getPos(x, y)
-    ctx.beginPath()
-    ctx.rect(rectStartPoint.x, rectStartPoint.y, point.x - rectStartPoint.x, point.y - rectStartPoint.y)
-    if (toolConfig.rect.fill)
-        ctx.fill()
-    else
-        ctx.stroke()
-    rectStartPoint = undefined
 }
 
 //#region == 滑动监听 ===============================================
@@ -835,8 +552,7 @@ useKeyboard('ctrl+z', ()=>{
 })
 useKeyboard('ctrl+c', ()=>{
     if (!currentImg.value) return
-    if (edit.value) editCopy()
-    else copy()
+    copy()
     return true
 })
 useKeyboard('ctrl+s', ()=>{
@@ -872,41 +588,9 @@ async function copyBlob(blob?: Blob) {
     new PopInfo().add(PopType.INFO, $t('复制成功'))
 }
 
-async function getBlob(): Promise<Blob|undefined> {
-    return new Promise((resolve) => {
-        let tmpUrl
-        if (edit.value)
-            tmpUrl = canvas.value!.toDataURL('image/png')
-        else
-            tmpUrl = currentImg.value?.src
-        const tmpImg = new Image()
-        const newCanvas = document.createElement('canvas')
-        const newCtx = newCanvas.getContext('2d')
-        if (!newCtx) return resolve(undefined)
-
-        if (modify.rotate % 180 === 0) {
-            newCanvas.width = currentImgInfo.value!.width
-            newCanvas.height = currentImgInfo.value!.height
-        } else {
-            newCanvas.width = currentImgInfo.value!.height
-            newCanvas.height = currentImgInfo.value!.width
-        }
-
-        if (canCors)
-            tmpImg.crossOrigin = 'anonymous'
-        tmpImg.onerror = () => resolve(undefined)
-        tmpImg.src = tmpUrl
-        tmpImg.onload = () => {
-            newCtx.translate(newCanvas.width / 2, newCanvas.height / 2)
-            newCtx.rotate(modify.rotate * Math.PI / 180)
-            newCtx.drawImage(tmpImg, -tmpImg.width / 2, -tmpImg.height / 2)
-
-            newCanvas.toBlob((blob) => {
-                if (!blob) return resolve(undefined)
-                resolve(blob)
-            })
-        }
-    })
+function getBlob() {
+    const source = edit.value ? canvas.value : currentImgInfo.value?.dom
+    return exportViewerImage(source, modify.rotate)
 }
 
 /**
@@ -918,8 +602,8 @@ function getPos(x: number, y: number): {x: number, y: number} {
     if (!currentImgInfo.value) return { x: 0, y: 0 }
     const viewW = vw.value * 100
     const viewH = vh.value * 100
-    const imgW = currentImgInfo.value!.width
-    const imgH = currentImgInfo.value!.height
+    const imgW = currentImgInfo.value.width
+    const imgH = currentImgInfo.value.height
     let imgHWithScaleRotate: number
     let imgWWithScaleRotate: number
     if (modify.rotate % 180 === 0) {
@@ -950,21 +634,6 @@ function getPos(x: number, y: number): {x: number, y: number} {
         default:
             throw new Error('Invalid rotation angle')
     }
-}
-
-/**
- * 保存编辑历史
- */
-function saveEditHistory() {
-    const ctx = canvas.value?.getContext('2d')
-    if (!ctx) return
-    let data: ImageData | undefined
-    try {
-        data = ctx.getImageData(0, 0, canvas.value!.width, canvas.value!.height)
-    }catch {/**/}
-    if (!data) return
-    editHistory.push(data)
-    if (editHistory.length > 20) editHistory.shift() // 限制历史长度
 }
 
 function mouseMoveCheck() {

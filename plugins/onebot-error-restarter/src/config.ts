@@ -4,11 +4,14 @@ export interface Config {
   restartDelay: number
   cooldown: number
   checkInterval: number
-  loggerinfo: boolean
+  debugLogging: boolean
   testCommand: boolean
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.loggerinfo ?? false }), true).hidden(),
   Schema.object({
     restartDelay: Schema.natural().role('ms').default(1000)
       .description('检测到错误后延迟重启 Koishi 的时间'),
@@ -18,7 +21,7 @@ export const Config: Schema<Config> = Schema.intersect([
       .description('定期检查 OneBot 请求函数是否失效'),
   }).description('修复设置'),
   Schema.object({
-    loggerinfo: Schema.boolean().default(false)
+    debugLogging: Schema.boolean().default(false)
       .description('输出调试日志').experimental(),
   }).description('调试模式'),
   Schema.object({

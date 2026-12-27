@@ -9,10 +9,10 @@ export interface PluginLogger {
   error(...args: unknown[]): void
 }
 
-export function createPluginLogger(logger: Logger, config: Pick<Config, 'loggerinfo'>): PluginLogger {
+export function createPluginLogger(logger: Logger, config: Pick<Config, 'debugLogging'>): PluginLogger {
   return {
     logInfo(...args: unknown[]) {
-      if (config.loggerinfo) {
+      if (config.debugLogging) {
         Reflect.apply(logger.info, logger, args)
       }
     },

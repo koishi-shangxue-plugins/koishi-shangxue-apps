@@ -1,6 +1,5 @@
 import { Context, Session } from "koishi";
 import { Config } from "./config";
-import { h } from "koishi";
 import { replacePlaceholders, logInfo, logError } from "./utils";
 import { readImageSize } from "./canvas-source";
 
@@ -28,8 +27,20 @@ function chunk<T>(items: T[], size: number) {
   return rows;
 }
 
+interface MarkdownMessage {
+  msg_type: 2;
+  msg_id?: string;
+  markdown: { content?: string };
+  keyboard: { content?: unknown };
+}
+
+interface MarkdownClient {
+  sendMessage(channelId: string, data: MarkdownMessage): Promise<{ id?: string }>;
+  sendPrivateMessage?(userId: string, data: MarkdownMessage): Promise<{ id?: string }>;
+}
+
 function createMarkdownMessage(session: Session) {
-  const markdownMessage: any = {
+  const markdownMessage: MarkdownMessage = {
     msg_type: 2,
     markdown: {},
     keyboard: {},
@@ -42,7 +53,7 @@ function createMarkdownMessage(session: Session) {
   return markdownMessage;
 }
 
-function getCommandLabel(rootCommandName: string, command: any) {
+function getCommandLabel(rootCommandName: string, command: { name: string; displayName?: string }) {
   const fullName = String(command?.name || command?.displayName || "").trim();
   const root = String(rootCommandName || "").trim();
   if (!fullName) return "";
@@ -53,17 +64,16 @@ function getCommandLabel(rootCommandName: string, command: any) {
 function collectVisibleCommands(ctx: Context, session: Session, rootCommandName: string) {
   const rootCommand = ctx.$commander.get(rootCommandName, session);
   const children = Array.isArray(rootCommand?.children) ? rootCommand.children : [];
-  const entries: Array<[string, any]> = [];
+  const entries = new Set<string>();
 
   for (const command of children) {
     if (typeof command?.match === "function" && !command.match(session)) continue;
     const label = getCommandLabel(rootCommandName, command);
     if (!label) continue;
-    if (entries.some(([existing]) => existing === label)) continue;
-    entries.push([label, command]);
+    entries.add(label);
   }
 
-  return entries;
+  return [...entries];
 }
 
 function buildKeyboardRows(ctx: Context, session: Session, rootCommandName: string, page: number) {
@@ -79,7 +89,7 @@ function buildKeyboardRows(ctx: Context, session: Session, rootCommandName: stri
   const pageItems = commands.slice((currentPage - 1) * pageSize, currentPage * pageSize);
 
   const rows = chunk(pageItems, columns).map((row) => ({
-    buttons: row.map(([label]) => ({
+    buttons: row.map(label => ({
       render_data: {
         label,
         style: 1,
@@ -94,7 +104,7 @@ function buildKeyboardRows(ctx: Context, session: Session, rootCommandName: stri
   }));
 
   if (totalPages > 1) {
-    const navButtons: any[] = [];
+    const navButtons: typeof rows[number]["buttons"] = [];
 
     if (currentPage > 1) {
       navButtons.push({
@@ -127,13 +137,13 @@ function buildKeyboardRows(ctx: Context, session: Session, rootCommandName: stri
 }
 
 export function collectVisibleSubcommands(ctx: Context, session: Session, rootCommandName: string) {
-  return collectVisibleCommands(ctx, session, rootCommandName).map(([label]) => label);
+  return collectVisibleCommands(ctx, session, rootCommandName);
 }
 
 export function command_list_markdown(ctx: Context, session: Session, config: Config, rootCommandName: string, page = 1) {
-  const markdownMessage: any = createMarkdownMessage(session);
+  const markdownMessage = createMarkdownMessage(session);
   markdownMessage.markdown = {
-    content: config.nestedlist.raw_markdown_button_content || "",
+    content: config.nestedlist?.raw_markdown_button_content || "",
   };
 
   try {
@@ -158,13 +168,13 @@ export interface MarkdownImageSize {
 export async function markdown(
   ctx: Context,
   session: Session,
-  command,
-  imageUrl,
+  command: string,
+  imageUrl: string,
   config: Config,
   localimage?: string,
   imageSize?: MarkdownImageSize,
 ) {
-  const markdownMessage: any = createMarkdownMessage(session);
+  const markdownMessage = createMarkdownMessage(session);
 
   let originalWidth: number;
   let originalHeight: number;
@@ -193,15 +203,15 @@ export async function markdown(
       img_pxpx: `img#${originalWidth}px #${originalHeight}px`,
       img_url: imageUrl,
       command,
-    }, true);
+    });
 
-    const replacedMarkdownKeyboard = replacePlaceholders(rawMarkdownKeyboard, { session, config, command }, true)
+    const replacedMarkdownKeyboard = replacePlaceholders(rawMarkdownKeyboard, { session, config, command })
       .replace(/^[\s\S]*?"keyboard":\s*/, "")
       .replace(/\\n/g, "")
       .replace(/\\"/g, '"')
       .trim();
 
-    const keyboard = JSON.parse(replacedMarkdownKeyboard);
+    const keyboard: unknown = JSON.parse(replacedMarkdownKeyboard);
 
     markdownMessage.markdown = {
       content: replacedMarkdownContent,
@@ -218,23 +228,24 @@ export async function markdown(
   return markdownMessage;
 }
 
-export async function sendmarkdownMessage(ctx, session, message, config?: Config) {
-  if (!message || !ctx.scope.isActive) return;
+export async function sendmarkdownMessage(
+  ctx: Context,
+  session: Session & { qq?: MarkdownClient; qqguild?: MarkdownClient },
+  message: MarkdownMessage | null,
+  config?: Config,
+): Promise<string[]> {
+  if (!message || !ctx.scope.isActive) return [];
   if (config) logInfo(config, "正在调用sendmarkdownMessage发送md");
   try {
     const { guild, user } = session.event;
     const { qq, qqguild, channelId } = session;
-
-    if (guild?.id) {
-      if (qq) {
-        await qq.sendMessage(channelId, message);
-      } else if (qqguild) {
-        await qqguild.sendMessage(channelId, message);
-      }
-    } else if (user?.id && qq) {
-      await qq.sendPrivateMessage(user.id, message);
-    }
+    // QQ 原生接口返回单条回执，统一转换成 Koishi 的消息编号列表。
+    const receipt = guild?.id
+      ? await (qq ?? qqguild)?.sendMessage(channelId, message)
+      : user?.id ? await qq?.sendPrivateMessage?.(user.id, message) : undefined;
+    return receipt?.id ? [receipt.id] : [];
   } catch (error) {
-    ctx.logger.error(`发送 markdown 消息时出错`, error);
+    logError(`发送 Markdown 消息时出错：${error}`);
+    return [];
   }
 }

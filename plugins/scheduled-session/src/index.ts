@@ -28,7 +28,7 @@ export { Config }
 export type { Config as PluginConfig } from './config'
 
 export function apply(ctx: Context, config: PluginConfig) {
-  const logger = createLogger(ctx, name, config.loggerinfo)
+  const logger = createLogger(ctx, name, config.debugLogging)
   const disposeScheduler = registerScheduler(ctx, config, logger)
 
   ctx.on('dispose', () => {

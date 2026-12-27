@@ -54,6 +54,6 @@ export { Config }
 
 export function apply(ctx: Context, config: ConfigType) {
   // 统一创建日志对象，调试开关只在这里读取
-  const log = createAppLogger(ctx, config.loggerinfo)
+  const log = createAppLogger(ctx, config.debugLogging)
   registerCommands(ctx, config, log)
 }

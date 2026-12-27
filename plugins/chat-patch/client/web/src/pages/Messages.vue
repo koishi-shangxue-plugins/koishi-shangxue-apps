@@ -189,7 +189,7 @@
 </template>
 
 <script setup lang="ts">
-    import { computed, ref, onMounted, markRaw, watch, nextTick } from 'vue'
+    import { computed, ref, onMounted, onScopeDispose, markRaw, watch, nextTick } from 'vue'
     import { i18n } from '../main'
     import FriendBody from '../components/FriendBody.vue'
     import BcMenu from 'vue3-bcui/packages/bc-menu'
@@ -367,6 +367,8 @@
     })
     const menu = Menu.append
     const showMenu = ref(false)
+    let menuTimer: ReturnType<typeof setTimeout> | undefined
+    onScopeDispose(() => clearTimeout(menuTimer))
     const showGroupAssist = ref(false)
     const hasSystemNotices = computed(() => {
         const value = contactStore.systemNoticesList
@@ -454,7 +456,7 @@
      * 系统通知菜单长按开始
      */
     function systemNoticeMenuStart(event: TouchEvent) {
-        showMenuStart(event, { user_id: -10000 } as any)
+        showMenuStart(event)
     }
 
     /**
@@ -669,7 +671,7 @@
         listMenuShowRun(info, item)
     }
 
-    function listMenuShowRun(info: any, item: UserFriendElem & UserGroupElem) {
+    function listMenuShowRun(info: MenuStatue, item: UserFriendElem & UserGroupElem) {
         // PS：这是触屏触发的标志，如果优先触发了 contextmenu 就不用触发触屏了
         showMenu.value = false
         info.list = ['top', 'remove']
@@ -714,7 +716,7 @@
 
     function showMenuStart(
         event: TouchEvent,
-        item: UserFriendElem & UserGroupElem,
+        item?: UserFriendElem & UserGroupElem,
     ) {
         const info = {
             show: true,
@@ -724,9 +726,14 @@
             },
         }
         showMenu.value = true
-        setTimeout(() => {
+        clearTimeout(menuTimer)
+        menuTimer = setTimeout(() => {
             if (showMenu.value) {
-                listMenuShowRun(info, item)
+                if (item) listMenuShowRun(info, item)
+                else {
+                    listMenu.value = { ...info, list: ['clear_system_notice'] }
+                    menu.select = { user_id: -10000 }
+                }
                 showMenu.value = false
             }
         }, 500)

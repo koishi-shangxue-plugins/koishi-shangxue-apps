@@ -8,7 +8,7 @@ export function createDebugLogger(ctx: Context, config: Config): DebugLogger {
   const logger = ctx.logger('onebot-error-restarter')
 
   return (message, ...args) => {
-    if (!config.loggerinfo) return
+    if (!config.debugLogging) return
     logger.info(message, ...args)
   }
 }

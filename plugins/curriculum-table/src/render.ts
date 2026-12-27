@@ -38,7 +38,7 @@ export interface RenderConfig {
   screenshotQuality: number
   footerText: string
   glyphFontFamily?: string
-  enableDebugLogging: boolean
+  debugLogging: boolean
   hideFinishedCourses: boolean
 }
 

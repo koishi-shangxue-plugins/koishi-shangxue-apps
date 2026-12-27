@@ -25,7 +25,7 @@ export interface ScheduleTask {
 export interface Config {
   enablescheduletable: boolean
   scheduletable?: ScheduleTask[]
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 const everySchema = Schema.union([
@@ -42,6 +42,9 @@ const everySchema = Schema.union([
 ]).role('radio').default('once')
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.loggerinfo ?? false }), true).hidden(),
   Schema.object({
     enablescheduletable: Schema.boolean().default(false).description('是否启用定时任务'),
   }).description('定时设置'),
@@ -57,6 +60,6 @@ export const Config: Schema<Config> = Schema.intersect([
     })).role('table').description('定时任务表').default([]),
   }),
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('调试日志开关').experimental(),
+    debugLogging: Schema.boolean().default(false).description('调试日志开关').experimental(),
   }).description('调试设置'),
 ])

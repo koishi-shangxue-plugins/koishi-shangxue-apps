@@ -1,8 +1,8 @@
 import { h } from 'koishi'
-import type { Context, Session } from 'koishi'
+import type { Context, Logger, Session } from 'koishi'
 import type { } from '@koishijs/assets'
 import type { Config, JrysData } from '../types'
-import { recordOriginalImage } from './database'
+import type { OriginalImages } from './original-images'
 import { markdown, plainTextImageMarkdown, sendmarkdownMessage } from './markdown'
 import { bufferToDataUrl, encodeTimestamp, isHttpUrl } from './image'
 
@@ -50,8 +50,9 @@ export async function sendImageMessage(
   imageMimeType: string,
   BackgroundURL: string,
   hasSignedInToday: boolean,
-  jsonFilePath: string,
-  logInfo: (...args: any[]) => void
+  images: OriginalImages,
+  logger: Logger,
+  logInfo: (...args: unknown[]) => void
 ): Promise<void> {
   const messageTime = encodeTimestamp(new Date().toISOString())
   const isSimpleOriginalMode = config.GetOriginalImage_Command_HintText === '0'
@@ -65,23 +66,16 @@ export async function sendImageMessage(
         ? BackgroundURL
         : await resolveAssetsPublicUrl(ctx, backgroundDataUrl)
       const qqmarkdownmessage = await plainTextImageMarkdown(ctx, session, publicUrl, backgroundDataUrl, dJson, logInfo)
-      const sentMessage = await sendmarkdownMessage(ctx, session, qqmarkdownmessage, logInfo)
+      if (!ctx.scope.isActive) return
+      const sentMessage = await sendmarkdownMessage(ctx, session, qqmarkdownmessage, logger, logInfo)
 
-      await recordOriginalImage(ctx, jsonFilePath, {
-        messageId: sentMessage,
-        messageTime,
-        backgroundURL: BackgroundURL,
-      }, logInfo)
+      await images.record(session, sentMessage, messageTime, BackgroundURL)
       return
     }
 
     const imageMessage = h.image(imageBuffer, imageMimeType)
     const sentMessage = await session.send(`${simpleText}\n${imageMessage}`)
-    await recordOriginalImage(ctx, jsonFilePath, {
-      messageId: sentMessage,
-      messageTime,
-      backgroundURL: BackgroundURL,
-    }, logInfo)
+    await images.record(session, sentMessage, messageTime, BackgroundURL)
     return
   }
 
@@ -92,14 +86,11 @@ export async function sendImageMessage(
     const transformed = await ctx.assets.transform(String(h.image(renderDataUrl, { file: 'jrys-prpr-card.png' })))
 
     const publicUrl = getPublicImageUrl(extractImageUrl(transformed))
-    const qqmarkdownmessage = await markdown(ctx, session, messageTime, publicUrl, renderDataUrl, dJson, config, logInfo)
-    const sentMessage = await sendmarkdownMessage(ctx, session, qqmarkdownmessage, logInfo)
+    const qqmarkdownmessage = await markdown(ctx, session, messageTime, publicUrl, renderDataUrl, dJson, config, logger, logInfo)
+    if (!ctx.scope.isActive) return
+    const sentMessage = await sendmarkdownMessage(ctx, session, qqmarkdownmessage, logger, logInfo)
 
-    await recordOriginalImage(ctx, jsonFilePath, {
-      messageId: sentMessage,
-      messageTime,
-      backgroundURL: BackgroundURL,
-    }, logInfo)
+    await images.record(session, sentMessage, messageTime, BackgroundURL)
     return
   }
 
@@ -118,11 +109,7 @@ export async function sendImageMessage(
       }
       const combinedMessage2 = `${imageMessage}\n${hintText2}`
       const sentMessage = await session.send(combinedMessage2)
-      await recordOriginalImage(ctx, jsonFilePath, {
-        messageId: sentMessage,
-        messageTime,
-        backgroundURL: BackgroundURL,
-      }, logInfo)
+      await images.record(session, sentMessage, messageTime, BackgroundURL)
       return
     }
     case '3': {
@@ -138,21 +125,14 @@ export async function sendImageMessage(
         hintText3 = session.text('.Getbackgroundimage', [hintText3_encodedMessageTime])
       }
       const sentMessage = await session.send(imageMessage)
-      await recordOriginalImage(ctx, jsonFilePath, {
-        messageId: sentMessage,
-        messageTime,
-        backgroundURL: BackgroundURL,
-      }, logInfo)
+      await images.record(session, sentMessage, messageTime, BackgroundURL)
+      if (!ctx.scope.isActive) return
       await session.send(hintText3).catch(error => logInfo('原图提示发送失败', error))
       return
     }
     default: {
       const sentMessage = await session.send(imageMessage)
-      await recordOriginalImage(ctx, jsonFilePath, {
-        messageId: sentMessage,
-        messageTime,
-        backgroundURL: BackgroundURL,
-      }, logInfo)
+      await images.record(session, sentMessage, messageTime, BackgroundURL)
     }
   }
 }

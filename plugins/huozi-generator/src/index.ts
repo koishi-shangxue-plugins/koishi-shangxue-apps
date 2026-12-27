@@ -8,6 +8,9 @@ export const usage = `
 请前往 <a href="https://github.com/shangxueink/HUOZI_koi" target="_blank">HUOZI_koi 项目</a> 了解部署方法。
 `;
 export const Config = koishi.Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  koishi.Schema.transform(koishi.Schema.object({ loggerinfo: koishi.Schema.boolean(), debugLogging: koishi.Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   koishi.Schema.object({
     waitTip_Switch: koishi.Schema.union([
       koishi.Schema.const(undefined).description('不返回文字提示'),
@@ -21,7 +24,7 @@ export const Config = koishi.Schema.intersect([
     default_pitchMult: koishi.Schema.number().role('slider').min(0.5).max(2.0).step(0.1).default(1.0).description(`音调`),
   }).description("基础设置"),
   koishi.Schema.object({
-    loggerinfo: koishi.Schema.boolean().default(false).description("日志调试输出 `日常使用无需开启`"),
+    debugLogging: koishi.Schema.boolean().default(false).description("日志调试输出 `日常使用无需开启`"),
   }).description("调试设置"),
 ]);
 
@@ -65,7 +68,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
       }
       try {
         const result = await generateAudio(ctx, config, content, options);
-        if (config.loggerinfo) {
+        if (config.debugLogging) {
           logger.error(`result: ${result}`);
         }
         await session.send(koishi.h.audio(result));
@@ -75,7 +78,9 @@ export async function apply(ctx: Context, config: PluginConfig) {
       }
     });
 
-  async function generateAudio(ctx, config, content, options) {
+  async function generateAudio(ctx: Context, config: PluginConfig, content: string, options: {
+  ysddMode?: boolean; norm?: boolean; reverse?: boolean; speedMult?: string | number; pitchMult?: string | number
+}) {
     const encodedContent = encodeURIComponent(content.replace(/\n/g, "\\n"));
     const inYsddMode = options.ysddMode ?? default_inYsddMode;
     const norm = options.norm ?? default_norm;
@@ -86,7 +91,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     const url = `${apiEndpoint}?text=${encodedContent}&inYsddMode=${inYsddMode}&norm=${norm}&reverse=${reverse}&speedMult=${speedMult}&pitchMult=${pitchMult}`;
     try {
       const response = await ctx.http.get(url);
-      if (config.loggerinfo) {
+      if (config.debugLogging) {
         logger.error(`请求URL为\n${url}`);
         logger.error(`API 响应内容: \n${JSON.stringify(response)}`);
       }

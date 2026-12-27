@@ -1,12 +1,12 @@
 import { Context } from 'koishi'
 import {} from '@koishijs/plugin-server'
-import { createReadStream, createWriteStream, existsSync, promises as fs, statSync } from 'node:fs'
+import { createReadStream, createWriteStream, existsSync, promises as fs } from 'node:fs'
 import { createHash } from 'node:crypto'
 import path from 'node:path'
 import { pathToFileURL } from 'node:url'
 import send from 'koa-send'
 import type Router from '@koa/router'
-import type { DefaultContext, DefaultState, ParameterizedContext } from 'koa'
+import type { DefaultContext, DefaultState } from 'koa'
 import FileType from 'file-type'
 
 import { Config } from './config'
@@ -17,6 +17,15 @@ import { PluginLogger } from './logger'
 import { ContactCacheItem, SelfMessagePayload, SelfMessageRecord } from './types'
 import { registerWebErrorFilter } from './web-error-filter'
 import { getForwardNodes, type ForwardApi } from './forward'
+
+// 资源可能在请求期间过期，仅忽略文件不存在的情况。
+async function fileInfo(file: string) {
+  try {
+    return await fs.stat(file)
+  } catch (error) {
+    if (!(error instanceof Error && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'))) throw error
+  }
+}
 
 interface ViteConsoleServer {
   config?: {
@@ -81,7 +90,7 @@ export function registerWeb(
       koa.body = ''
       return
     }
-    if (existsSync(fullPath) && statSync(fullPath).isFile()) {
+    if ((await fileInfo(fullPath))?.isFile()) {
       await send(koa, path.relative(webPublic, fullPath), { root: webPublic })
       return
     }
@@ -151,7 +160,7 @@ export function registerWeb(
     let tempPath = ''
     const rawHash = createHash('md5')
     const cleanupTemp = async () => {
-      if (tempPath) await fs.unlink(tempPath).catch(() => undefined)
+      if (tempPath) await fs.unlink(tempPath).catch((): undefined => undefined)
     }
     if (source) {
       if (source.startsWith('base64://')) source = source.slice(9)
@@ -196,7 +205,7 @@ export function registerWeb(
       }
       mime = String(koa.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
     }
-    const fileSize = buffer ? buffer.length : existsSync(tempPath) ? statSync(tempPath).size : 0
+    const fileSize = buffer ? buffer.length : tempPath ? (await fileInfo(tempPath))?.size : 0
     if (!fileSize) {
       await cleanupTemp()
       koa.status = 400
@@ -230,7 +239,7 @@ export function registerWeb(
     const filename = `${digest}${ext}`
     const filePath = path.join(uploadDir, filename)
     try {
-      if (!existsSync(filePath)) {
+      if (!await fileInfo(filePath)) {
         if (buffer) {
           await fs.writeFile(filePath, buffer)
         } else {
@@ -249,8 +258,7 @@ export function registerWeb(
     }
   })
 
-  const sendLocalFile = async (koa: WebContext, filePath: string) => {
-    const size = statSync(filePath).size
+  const sendLocalFile = async (koa: WebContext, filePath: string, size: number) => {
     const fileName = path.basename(filePath)
     koa.set('Accept-Ranges', 'bytes')
     if (fileName.toLowerCase().endsWith('.webm')) {
@@ -302,9 +310,10 @@ export function registerWeb(
     }
     for (const root of [uploadDir, mediaDir]) {
       const filePath = path.resolve(root, fileName)
-      if (filePath !== root && filePath.startsWith(`${root}${path.sep}`)
-        && existsSync(filePath) && statSync(filePath).isFile()) {
-        await sendLocalFile(koa, filePath)
+      if (filePath === root || !filePath.startsWith(`${root}${path.sep}`)) continue
+      const info = await fileInfo(filePath)
+      if (info?.isFile()) {
+        await sendLocalFile(koa, filePath, info.size)
         return
       }
     }
@@ -710,15 +719,14 @@ export function registerWeb(
 
   const serveFile = async (koa: WebContext, fileName: string) => {
     const fullPath = path.join(webRoot, fileName)
-    if (existsSync(fullPath) && statSync(fullPath).isFile()) {
-      const rootContext = koa as unknown as ParameterizedContext<DefaultState, DefaultContext>
-      await send(rootContext, path.relative(webRoot, fullPath), { root: webRoot })
+    if ((await fileInfo(fullPath))?.isFile()) {
+      await send(koa, path.relative(webRoot, fullPath), { root: webRoot })
       return
     }
     koa.status = 200
     koa.body = ''
     await send(
-      koa as unknown as ParameterizedContext<DefaultState, DefaultContext>,
+      koa,
       'index.html',
       { root: webRoot },
     )
@@ -735,7 +743,7 @@ export function registerWeb(
 
   ctx.server.get(`${config.basePath}/web(/.*)?`, async (koa) => {
     if (await serveDevWeb(koa)) return
-    if (!existsSync(webRoot)) {
+    if (!(await fileInfo(webRoot))?.isDirectory()) {
       koa.status = 404
       koa.body = ''
       return

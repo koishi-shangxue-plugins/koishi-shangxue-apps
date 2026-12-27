@@ -1,9 +1,9 @@
 import type { Context } from 'koishi'
 
 /** 统一日志入口，模块只接收该对象，不直接获取 ctx.logger。 */
-export function createPluginLogger(ctx: Context, enableDebugLogging: boolean): LogInfo {
+export function createPluginLogger(ctx: Context, debugLogging: boolean): LogInfo {
   const logger = ctx.logger('curriculum-table')
-  let debugEnabled = enableDebugLogging
+  let debugEnabled = debugLogging
   return {
     info: (message, ...rest) => {
       if (debugEnabled) logger.info(message, ...rest)

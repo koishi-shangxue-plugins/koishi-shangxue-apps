@@ -220,7 +220,7 @@ export async function getFriendStatusImg(
 
   const url = URL.pathToFileURL(templatePath).href;
 
-  const convertImageToBase64 = async (filePath) => {
+  const convertImageToBase64 = async (filePath: string) => {
     try {
       const data = await fs.promises.readFile(filePath);
       return `data:image/jpeg;base64,${data.toString("base64")}`;
@@ -241,7 +241,7 @@ export async function getFriendStatusImg(
     }
   };
 
-  let botname;
+  let botname: string;
   let headshotBase64 = "";
   if (channelid) {
     botname = channelname || `当前群组`;
@@ -671,7 +671,7 @@ export async function getGameChangeImg(
     });
 
     if (!clip) {
-      return "无法生成播报图片。";
+      throw new Error("无法生成播报图片。");
     }
 
     await page.setViewport({

@@ -265,7 +265,7 @@ export class SelfMessageRecorder {
       try {
         const messages = await methods.createMessage.call(bot, channelId, content, referrer, sendOptions)
         const ids = Array.isArray(messages)
-          ? messages.map((item) => getMessageId(item)).filter((id) => id !== '')
+          ? messages.map((item) => getMessageId(item)).filter((id: string) => id !== '')
           : []
         if (active) await this.recordFromWrapper(bot, channelId, content, ids, options, 'create', localId).catch(error => {
           this.logger.warn('同步机器人消息记录失败:', error)
@@ -294,7 +294,7 @@ export class SelfMessageRecorder {
       sendOptions.chatPatchId = localId
       try {
         const ids = (await sendMessage().call(bot, channelId, content, referrer, sendOptions))
-          .filter((id) => id !== '')
+          .filter((id: string) => id !== '')
         if (active) await this.recordFromWrapper(bot, channelId, content, ids, options, 'send', localId).catch(error => {
           this.logger.warn('同步机器人消息记录失败:', error)
         })
@@ -314,7 +314,7 @@ export class SelfMessageRecorder {
       sendOptions.chatPatchId = localId
       try {
         const ids = (await methods.sendPrivateMessage.call(bot, userId, content, guildId, sendOptions))
-          .filter((id) => id !== '')
+          .filter((id: string) => id !== '')
         if (active) await this.recordFromWrapper(bot, userId, content, ids, options, 'private', localId).catch(error => {
           this.logger.warn('同步机器人消息记录失败:', error)
         })

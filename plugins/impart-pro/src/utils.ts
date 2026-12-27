@@ -60,7 +60,7 @@ export function checkPermission(session: Session, scope: string, allowedList: st
 }
 
 export function loggerinfo(ctx: Context, config: Config, message: string) {
-  if (config.loggerinfo) {
+  if (config.debugLogging) {
     ctx.logger.info(message);
   }
 }

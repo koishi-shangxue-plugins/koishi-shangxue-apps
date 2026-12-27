@@ -363,7 +363,7 @@ export function registerMedia(ctx: Context, command: Command, logger: Logger) {
         await session.bot.muteGuildMember(session.guildId, session.userId, 30_000);
         return '已禁言 30 秒';
       } catch (error) {
-        return `禁言失败：${error.message}`;
+        return `禁言失败：${error instanceof Error ? error.message : String(error)}`;
       }
     });
   command

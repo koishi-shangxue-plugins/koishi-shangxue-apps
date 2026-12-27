@@ -57,17 +57,17 @@ export const Config = koishi.Schema.intersect([
 ]);
 
 
-function calculateBMI(height, weight) {
+function calculateBMI(height: number, weight: number) {
   const weightInKg = weight * 0.5; // 斤转千克
   const heightInMeters = height / 100; // 厘米转米
   return weightInKg / (heightInMeters ** 2); // 计算BMI
 }
 
-function getRandomElement(array) {
+function getRandomElement(array: string[]) {
   return array[Math.floor(Math.random() * array.length)];
 }
 
-function getHealthStatus(bmi, messages) {
+function getHealthStatus(bmi: number, messages: PluginConfig) {
   if (bmi < 18.5) {
   return getRandomElement(messages.underweight);
   } else if (bmi >= 18.5 && bmi < 24.9) {

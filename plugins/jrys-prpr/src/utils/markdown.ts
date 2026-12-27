@@ -1,13 +1,22 @@
-import type { Context, Session } from 'koishi'
+import type { Context, Logger, Session } from 'koishi'
 import type { Config, JrysData } from '../types'
+
+interface MarkdownMessage {
+  msg_type: number
+  msg_id?: string
+  markdown: { content?: string }
+  keyboard?: { content?: unknown }
+}
 
 export async function sendmarkdownMessage(
   ctx: Context,
   session: Session,
-  message: any,
-  logInfo: (...args: any[]) => void
-): Promise<any> {
+  message: MarkdownMessage | null,
+  logger: Logger,
+  logInfo: (...args: unknown[]) => void
+): Promise<unknown> {
   logInfo(message)
+  if (!message || !ctx.scope.isActive) return
   try {
     const { guild, user } = session.event
     type Sender = {
@@ -22,7 +31,7 @@ export async function sendmarkdownMessage(
       return await qq.sendPrivateMessage(user.id, message)
     }
   } catch (error) {
-    ctx.logger.error(`发送 markdown 消息时出错: ${error}`)
+    logger.error('发送 markdown 消息时出错', error)
   }
   return undefined
 }
@@ -35,9 +44,10 @@ export async function markdown(
   imageToload: string,
   dJson: JrysData,
   config: Config,
-  logInfo: (...args: any[]) => void
-): Promise<any> {
-  const markdownMessage: any = {
+  logger: Logger,
+  logInfo: (...args: unknown[]) => void
+): Promise<MarkdownMessage | null> {
+  const markdownMessage: MarkdownMessage = {
     msg_type: 2,
     markdown: {},
     keyboard: {},
@@ -74,25 +84,25 @@ export async function markdown(
         img_url: imageUrl,
         encodedMessageTime,
         dJson,
-      }, true)
+      })
       const replacedMarkdownKeyboard = replacePlaceholders(rawMarkdownKeyboard, {
         session,
         qqbotatuser,
         config,
         encodedMessageTime,
         dJson,
-      }, true)
+      })
         .replace(/^[\s\S]*?"keyboard":\s*/, '')
         .replace(/\\n/g, '')
         .replace(/\\"/g, '"')
         .trim()
 
-      const keyboard = JSON.parse(replacedMarkdownKeyboard)
+      const keyboard: unknown = JSON.parse(replacedMarkdownKeyboard)
 
       markdownMessage.markdown = { content: replacedMarkdownContent }
       markdownMessage.keyboard = { content: keyboard }
     } catch (error) {
-      ctx.logger.error(`解析原生 Markdown 出错: ${error}`)
+      logger.error('解析原生 Markdown 出错', error)
       return null
     }
   }
@@ -107,8 +117,8 @@ export async function plainTextImageMarkdown(
   imageUrl: string,
   imageToload: string,
   dJson: JrysData,
-  logInfo: (...args: any[]) => void
-): Promise<any> {
+  logInfo: (...args: unknown[]) => void
+): Promise<MarkdownMessage> {
   let originalWidth: number
   let originalHeight: number
   const sizeMatch = imageUrl.match(/\?px=(\d+)x(\d+)$/)
@@ -125,7 +135,7 @@ export async function plainTextImageMarkdown(
     }
   }
 
-  const markdownMessage: any = {
+  const markdownMessage: MarkdownMessage = {
     msg_type: 2,
     markdown: {
       content: [
@@ -142,31 +152,14 @@ export async function plainTextImageMarkdown(
   return markdownMessage
 }
 
-export function replacePlaceholders(content: any, context: any, isRawMode = false): any {
-  if (typeof content === 'string') {
-    if (!/\{\{\.([^}]+)\}\}|\$\{([^}]+)\}/.test(content)) {
-      return isRawMode ? content : [content]
+function replacePlaceholders(content: string, context: Record<string, unknown>): string {
+  return content.replace(/\{\{\.([^}]+)\}\}|\$\{([^}]+)\}/g, (match: string, first: string, second: string) => {
+    const key = first || second
+    let value: unknown = context
+    for (const part of key.split('.')) {
+      if (!value || typeof value !== 'object') return match
+      value = (value as Record<string, unknown>)[part]
     }
-
-    const value = content.replace(/\{\{\.([^}]+)\}\}|\$\{([^}]+)\}/g, (match, p1, p2) => {
-      const key = p1 || p2
-      const replacement = key.split('.').reduce((obj, k) => obj?.[k], context) || match
-      return replacement
-    })
-
-    return isRawMode ? value : [value]
-  }
-
-  if (typeof content === 'object' && content !== null) {
-    if (Array.isArray(content)) {
-      return content.map(item => replacePlaceholders(item, context, isRawMode))
-    }
-    const result: Record<string, any> = {}
-    for (const key in content) {
-      result[key] = replacePlaceholders(content[key], context, isRawMode)
-    }
-    return result
-  }
-
-  return content
+    return value == null ? match : String(value)
+  })
 }

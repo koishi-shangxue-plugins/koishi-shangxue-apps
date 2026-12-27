@@ -160,7 +160,7 @@ export function apply(ctx: Context, config: Config) {
     } catch (error) {
       console.error('Error proxying image:', error);
       koa.status = 500;
-      koa.body = { message: "Failed to proxy image", error: error.message };
+      koa.body = { message: "Failed to proxy image", error: error instanceof Error ? error.message : String(error) };
     }
   });
 

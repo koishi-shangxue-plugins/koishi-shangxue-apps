@@ -1,5 +1,8 @@
 {
     "compilerOptions": {
+        "noImplicitAny": true,
+        "noImplicitThis": true,
+        "useUnknownInCatchVariables": true,
         "rootDir": ".",
         "module": "esnext",
         "moduleResolution": "node",

@@ -130,10 +130,13 @@ export interface Config {
   Return_Limit: '1' | '2';
   Preposition_middleware: boolean;
   Unified_at_field: boolean;
-  consoleInfo: boolean;
+  debugLogging: boolean;
 }
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleInfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleInfo != null ? { debugLogging: data.consoleInfo } : {}, true).hidden(),
   Schema.object({
     command: Schema.object({
       TriggerPrefix: Schema.string().default('添加').description('触发`添加关键词`功能的指令'),
@@ -241,7 +244,7 @@ export const Config = Schema.intersect([
   Schema.object({
     Preposition_middleware: Schema.boolean().default(false).description('开启后 使用前置中间件`匹配到关键词后，不会触发 同实例下 同名称的指令`<br>可以实现回复“指令正在维护中”的效果'),
     Unified_at_field: Schema.boolean().default(false).description('统一at消息的内容，统一为:`<at id="11514"/>`<br>因为有时候at内容是`<at id="11514" name="臭"/>`<br>这样可以防止更换了实现端导致的at字段不一致'),
-    consoleInfo: Schema.boolean().default(false).description('日志调试模式')
+    debugLogging: Schema.boolean().default(false).description('日志调试模式')
   }).description('调试设置'),
 ]);
 
@@ -359,7 +362,7 @@ export function apply(ctx: Context, config: Config) {
   ctx.command("keyword-dialogue")
 
   function logInfo(message: unknown) {
-    if (config.consoleInfo) {
+    if (config.debugLogging) {
       logger.info(message);
     }
   }

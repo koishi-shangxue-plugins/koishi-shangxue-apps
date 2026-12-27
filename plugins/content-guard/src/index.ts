@@ -62,6 +62,9 @@ const Blacklist_input_default = [
 ];
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     Audit: Schema.boolean().default(true).description('确认开启审核（开启后，本插件生效）'),
     Audit_Configuration: Schema.array(Schema.object({
@@ -111,7 +114,7 @@ export const Config = Schema.intersect([
     })).role('table').description('关键词-白名单<br>对于一些不合逻辑的关键词的取消屏蔽').default(Whitelist_input_default),
   }).description('违禁词调整设置'),
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('日志调试模式')
+    debugLogging: Schema.boolean().default(false).description('日志调试模式')
   }).description('调试设置'),
 ]);
 
@@ -120,7 +123,7 @@ export type PluginConfig = ReturnType<typeof Config>;
 export function apply(ctx: Context, config: PluginConfig) {
 
   function logInfo(message: string, message2?: unknown) {
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       if (message2) {
         logger.info(`${message} ${message2}`)
       } else {
@@ -133,7 +136,7 @@ export function apply(ctx: Context, config: PluginConfig) {
   const { signal } = controller;
   let loading: Promise<Matcher> | undefined;
   function loadVocabulary() {
-    if (!config.Audit_Vocabulary_txt) return () => [];
+    if (!config.Audit_Vocabulary_txt) return (): string[] => [];
     return loading ??= createMatcher(path.join(__dirname, '../Vocabulary'), signal).catch(error => {
       if (signal.aborted) return () => [];
       loading = undefined;

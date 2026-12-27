@@ -74,7 +74,10 @@
         lyric?: LyricLine[]                              // 歌词（可选）
     }
 
-    const emitRef = ref(undefined as any)
+    const emitRef = ref<{
+        (event: 'update-lyric', value: string): void
+        (event: 'open-panel', value: boolean): void
+    }>()
     const resetController = ref(() => {})
 
     const musicListState = ref<MusicInfo[]>([])
@@ -172,20 +175,20 @@
                 musicListState.value.unshift(info)
             }
             nowLyricState.value = undefined
-            emitRef.value('update-lyric', '')
+            emitRef.value?.('update-lyric', '')
             readyToPlayState.value = true
         } else {
             musicListState.value.push(info)
         }
 
         if (open) {
-            emitRef.value('open-panel', true)
+            emitRef.value?.('open-panel', true)
         }
     }
 </script>
 
 <script setup lang="ts">
-    import { computed, ref } from 'vue'
+    import { computed, onScopeDispose, ref } from 'vue'
     import { i18n } from '../main'
     import { backend } from '../runtime/backend'
     import { useSettingsStore } from '../state/settings'
@@ -227,6 +230,11 @@
 
     // 设置 emit 引用
     emitRef.value = emit
+    onScopeDispose(() => {
+        if (emitRef.value !== emit) return
+        emitRef.value = undefined
+        resetController.value = () => {}
+    })
 
     resetController.value = () => {
         isLoaded.value = false

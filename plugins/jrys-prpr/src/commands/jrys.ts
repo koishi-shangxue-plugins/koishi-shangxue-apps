@@ -1,9 +1,10 @@
 import { Context, h, Logger } from 'koishi'
 import type { Config } from '../types'
-import { getRandomBackground } from '../utils/background'
+import type { OriginalImages } from '../utils/original-images'
+import { createBackgroundPicker } from '../utils/background'
 import { getJrys } from '../utils/jrys'
 import { createSignIn } from '../utils/database'
-import { convertToBase64image, getImageFile } from '../utils/image'
+import { convertToBase64image, encodeTimestamp, getImageFile } from '../utils/image'
 import { renderFortuneCardImage } from '../utils/render-card'
 import { sendImageMessage } from '../utils/message-sender'
 
@@ -13,11 +14,12 @@ import { sendImageMessage } from '../utils/message-sender'
 export function registerJrysCommand(
   ctx: Context,
   config: Config,
-  jsonFilePath: string,
+  images: OriginalImages,
   logger: Logger,
-  logInfo: (...args: any[]) => void
+  logInfo: (...args: unknown[]) => void
 ) {
   let disposed = false
+  const pickBackground = createBackgroundPicker(ctx, config)
   const signIn = createSignIn(ctx, config, () => disposed)
   ctx.on('dispose', () => { disposed = true })
   ctx.command(`${config.command}`, { authority: 1 })
@@ -44,7 +46,8 @@ export function registerJrysCommand(
         for (let attempt = 0; ; attempt++) {
           if (disposed) return
           try {
-            const url = getRandomBackground(config).replace(/\\/g, '/')
+            const url = await pickBackground()
+            if (disposed) return
             if (options.split) {
               const image = await convertToBase64image(ctx, url, logInfo)
               if (disposed) return
@@ -56,7 +59,8 @@ export function registerJrysCommand(
                 message.push(h.text(hasSignedInToday ? session.text('.hasSignedInTodaysplit')
                   : session.text('.CurrencyGetbackgroundimagesplit', [config.maintenanceCostPerUnit])))
               }
-              await session.send(message)
+              const ids = await session.send(message)
+              await images.record(session, ids, encodeTimestamp(new Date().toISOString()), url)
             } else {
               const { buffer, mimeType } = await getImageFile(ctx, url)
               if (disposed) return
@@ -65,7 +69,7 @@ export function registerJrysCommand(
               if (disposed) return
               const hasSignedInToday = await settle()
               if (disposed) return
-              await sendImageMessage(ctx, session, config, dJson, image, simple ? mimeType : 'image/png', url, hasSignedInToday, jsonFilePath, logInfo)
+              await sendImageMessage(ctx, session, config, dJson, image, simple ? mimeType : 'image/png', url, hasSignedInToday, images, logger, logInfo)
             }
             return
           } catch (error) {

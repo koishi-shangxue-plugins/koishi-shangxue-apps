@@ -38,6 +38,11 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+  Schema.transform(Schema.object({ loggeruserinputinfo: Schema.boolean(), debugUserInput: Schema.boolean() }),
+    (data): { debugUserInput?: boolean } => data.debugUserInput == null && data.loggeruserinputinfo != null ? { debugUserInput: data.loggeruserinputinfo } : {}, true).hidden(),
   Schema.object({
     commandName: Schema.string().default("fuck").description("指令名称"),
     maxHistoryLength: Schema.number().default(3).description('记录每个用户的（最近）历史消息数量'),
@@ -47,23 +52,18 @@ export const Config = Schema.intersect([
   }).description('基础设置'),
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description("日志调试：一般输出<br>提issue是请使用此功能").experimental(),
-    loggeruserinputinfo: Schema.boolean().default(false).description("日志输出用户输入").experimental(),
+    debugLogging: Schema.boolean().default(false).description("日志调试：一般输出<br>提issue是请使用此功能").experimental(),
+    debugUserInput: Schema.boolean().default(false).description("日志输出用户输入").experimental(),
   }).description('调试设置'),
 ]);
 
-export async function apply(ctx: Context, config) {
+export async function apply(ctx: Context, config: ReturnType<typeof Config>) {
   // 存储用户历史消息
-  const userMessageHistory = {};
+  const userMessageHistory = new Map<string, string[]>();
+  ctx.on('dispose', () => userMessageHistory.clear());
 
-  function logInfo(message: any, detail?: any) {
-    if (config.loggerinfo) {
-      if (detail) {
-        ctx.logger.info(message, detail);
-      } else {
-        ctx.logger.info(message);
-      }
-    }
+  function logInfo(message: string, ...args: unknown[]) {
+    if (config.debugLogging) ctx.logger.info(message, ...args);
   }
 
   // 计算两个字符串的相似度（Levenshtein 距离）
@@ -110,7 +110,7 @@ export async function apply(ctx: Context, config) {
   // 获取所有命令及其别名
   function getAllCommands() {
     const commands = [];
-    const commandMap = {};
+    const commandMap: Record<string, { command: import('koishi').Command; aliases: string[] }> = Object.create(null);
 
     for (const command of ctx.$commander._commandList) {
       commands.push(command.name);
@@ -130,15 +130,21 @@ export async function apply(ctx: Context, config) {
   }
 
   // 获取命令前缀列表
-  function getCommandPrefixes(session) {
+  function getCommandPrefixes(session: import('koishi').Session) {
     try {
-      // 尝试从不同位置获取前缀配置
-      const prefixes = session.app.koishi.config.prefix || ctx.root.options.prefix || [];
+      // 按当前会话解析动态前缀
+      const prefixes = session.resolve(ctx.root.config.prefix) ?? [];
       return Array.isArray(prefixes) ? prefixes : [prefixes].filter(Boolean);
     } catch (error) {
       logInfo('获取命令前缀出错', error);
       return ['']; // 默认前缀
     }
+  }
+
+  function isCorrectionCommand(session: import('koishi').Session, text: string) {
+    const input = text.toLowerCase();
+    const name = config.commandName.toLowerCase();
+    return input === name || getCommandPrefixes(session).some(prefix => prefix && input === prefix.toLowerCase() + name);
   }
 
   // 查找相似的命令（返回多个匹配结果）
@@ -190,25 +196,22 @@ export async function apply(ctx: Context, config) {
 
       // 检查是否是 fuck 命令
       const commandPart = content.trim().split(/\s+/)[0];
-      const isFuckCommand = /^(\+\+|\/)?fuck$/i.test(commandPart);
+      const isFuckCommand = isCorrectionCommand(session, commandPart);
 
       if (!isFuckCommand) {
-        if (!userMessageHistory[userId]) {
-          userMessageHistory[userId] = [];
-        }
+        // 按会话隔离历史，淘汰最久未使用的记录
+        const key = JSON.stringify([session.sid, session.channelId, userId]);
+        const history = userMessageHistory.get(key) ?? [];
+        history.push(content);
+        if (history.length > config.maxHistoryLength) history.shift();
+        userMessageHistory.delete(key);
+        userMessageHistory.set(key, history);
+        if (userMessageHistory.size > 2048) userMessageHistory.delete(userMessageHistory.keys().next().value);
 
-        // 添加新消息到历史记录
-        userMessageHistory[userId].push(content);
-
-        // 保持历史记录不超过指定长度
-        if (userMessageHistory[userId].length > config.maxHistoryLength) {
-          userMessageHistory[userId].shift();
-        }
-
-        if (config.loggeruserinputinfo) {
+        if (config.debugUserInput) {
           logInfo(`记录用户 ${userId} 的消息: ${content}`);
         }
-      } else if (config.loggeruserinputinfo) {
+      } else if (config.debugUserInput) {
         logInfo(`跳过记录 fuck 命令: ${content}`);
       }
 
@@ -230,7 +233,7 @@ export async function apply(ctx: Context, config) {
           const quotedCommandPart = quotedContent.split(/\s+/)[0];
 
           // 检查是否是任何形式的fuck命令
-          if (prefixedFuckCommandPattern(quotedCommandPart)) {
+          if (isCorrectionCommand(session, quotedCommandPart)) {
             return `不能对${config.commandName}命令使用修正`;
           }
 
@@ -240,18 +243,19 @@ export async function apply(ctx: Context, config) {
         // 如果没有回复消息，则从历史记录中查找
         else {
           // 检查用户是否有历史消息
-          if (!userMessageHistory[userId] || userMessageHistory[userId].length < 1) {
+          const history = userMessageHistory.get(JSON.stringify([session.sid, session.channelId, userId]));
+          if (!history?.length) {
             return '没有找到你之前的命令记录';
           }
 
           // 从历史记录中找到最近的非 fuck 命令
           // 从最新消息向前查找
-          for (let i = userMessageHistory[userId].length - 1; i >= 0; i--) {
-            const message = userMessageHistory[userId][i];
+          for (let i = history.length - 1; i >= 0; i--) {
+            const message = history[i];
             const commandPart = message.trim().split(/\s+/)[0];
 
             // 如果不是 fuck 命令，就使用它
-            if (!prefixedFuckCommandPattern(commandPart)) {
+            if (!isCorrectionCommand(session, commandPart)) {
               lastNonFuckMessage = message;
               foundIndex = i;
               break;
@@ -295,7 +299,7 @@ export async function apply(ctx: Context, config) {
         if (!similarCommands || similarCommands.length === 0) {
           return '无法找到相似的命令';
         } else {
-          logInfo(similarCommands);
+          logInfo('相似指令列表', similarCommands.map(({ originalCommand, similarity }) => ({ originalCommand, similarity })));
         }
         if (options.list) {
           const matchList = similarCommands.map((match, index) => {
@@ -339,25 +343,8 @@ export async function apply(ctx: Context, config) {
           return await session.execute(fullCommand);
         } catch (error) {
           logInfo('执行纠正命令时出错', error);
-          return `执行命令时出错: ${error.message}`;
-        }
-
-        //  检查是否是任何形式的fuck命令
-        function prefixedFuckCommandPattern(commandText) {
-          // 匹配任何可能的前缀后跟fuck
-          const prefixes = getCommandPrefixes(session);
-          const prefixPattern = prefixes.length ?
-            `(${prefixes.map(p => escapeRegExp(p)).join('|')})?` :
-            '';
-          const pattern = new RegExp(`^${prefixPattern}${config.commandName}$`, 'i');
-          return pattern.test(commandText);
-        }
-
-        //  转义正则表达式特殊字符
-        function escapeRegExp(string) {
-          return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          return `执行命令时出错: ${error instanceof Error ? error.message : String(error)}`;
         }
       });
-
   });
 }

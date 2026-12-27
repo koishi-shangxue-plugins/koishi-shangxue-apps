@@ -2,17 +2,17 @@ import { Context, h } from 'koishi';
 import fs from 'node:fs';
 import path from 'node:path';
 
-export async function createCalendar(ctx: Context, config, logInfo: (message: string) => void, logger: Context['logger']) {
+export async function createCalendar(ctx: Context, config: import('./index').PluginConfig, logInfo: (message: string) => void, logger: Context['logger']) {
   async function readFileAsBase64(filePath: string): Promise<string> {
     const data = await fs.promises.readFile(filePath);
     return data.toString('base64');
   }
   // 根据预设值选择对应的图片路径
-  const presetPaths = {
+  const presetPaths: Record<string, string> = {
     '1': path.join(__dirname, '../png/1/1.png'),
     '2': path.join(__dirname, '../png/2/1.png'),
   };
-  const presetPaths2 = {
+  const presetPaths2: Record<string, string> = {
     '1': path.join(__dirname, '../png/1/2.png'),
     '2': path.join(__dirname, '../png/2/2.png'),
   };
@@ -142,7 +142,7 @@ ${calendarDayData}
       await page.close();
     }
   }
-  function generateCalendarHTML(checkinDates, year, month, username) {
+  function generateCalendarHTML(checkinDates: string[], year: number, month: number, username: string) {
     const daysInMonth = new Date(year, month, 0).getDate();
     let calendarHTML = `
 <div class="calendar">

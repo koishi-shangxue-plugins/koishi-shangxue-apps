@@ -38,7 +38,7 @@
 import { UserGroupElem, UserFriendElem } from '../function/elements/information'
 import { getShowName } from '../function/utils/msgUtil'
 
-type Session = UserGroupElem & UserFriendElem
+type Session = (UserGroupElem | UserFriendElem) & Partial<UserGroupElem & UserFriendElem>
 
 const {
     session,

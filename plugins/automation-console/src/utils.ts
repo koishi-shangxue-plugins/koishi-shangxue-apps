@@ -33,7 +33,7 @@ export function getConsoleUrl(ctx: Context, config: Config, path: string = ''): 
  */
 export function createLogger(ctx: Context, config: Config) {
   return (message: string) => {
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       ctx.logger.info(message);
     }
   };

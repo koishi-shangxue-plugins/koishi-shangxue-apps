@@ -1,6 +1,6 @@
-﻿import { Context, h, Session, Universal } from "koishi";
+﻿import { Context, h, Session } from "koishi";
 import { Config, usage } from "./config";
-import { logInfo, logError, logInfoformat, replacePlaceholders } from "./utils";
+import { logInfo, logError, logInfoformat, remember, replacePlaceholders } from "./utils";
 import { determineImagePath, getRandomEmojiHubCommand, listAllCommands, } from "./core";
 import { markdown, command_list_markdown, sendmarkdownMessage } from "./markdown";
 import { registerResources } from './resources';
@@ -9,7 +9,8 @@ import { registerLocalImageProxyRoute } from "./media-proxy";
 
 import { } from '@koishijs/assets';
 import { } from '@koishijs/plugin-server';
-import { } from "koishi-plugin-cron";
+import { registerAutomatic } from "./automatic";
+import { scheduleRecall } from "./receipts";
 import { } from "koishi-plugin-canvas";
 
 export const inject = {
@@ -68,10 +69,15 @@ export function apply(ctx: Context, config: Config) {
     }
   );
 
-  const lastCommandByChannel = {};
+  const lastCommandByChannel = new Map<string, string>();
+  ctx.on("dispose", () => lastCommandByChannel.clear());
+  const getIdentifier = (session: Session) => JSON.stringify([
+    session.bot.sid,
+    config.repeatCommandDifferentiation === 'userId' ? session.userId : session.channelId,
+  ]);
 
   function updateLastCommand(differentiationID: string, command: string) {
-    lastCommandByChannel[differentiationID] = command;
+    remember(lastCommandByChannel, differentiationID, command);
     logInfo(config, '记录到command为： ' + command + ' 区别ID： ' + differentiationID);
   }
 
@@ -82,11 +88,11 @@ export function apply(ctx: Context, config: Config) {
       return; // 不继续执行
     }
     const numToSend = Math.min(num || 1, maxAllowed); // 确定要发送的数量，不超过最大值
-    for (let i = 0; i < numToSend; i++) {
+    for (let i = 0; i < numToSend && !resources.disposed; i++) {
       // 如果是“再来一张”指令，则需要特殊处理
       if (command === config.emojihub_onemore) {
-        const identifier = config.repeatCommandDifferentiation === 'userId' ? session.userId : session.channelId;
-        const lastCommand = lastCommandByChannel[identifier];
+        const identifier = getIdentifier(session);
+        const lastCommand = lastCommandByChannel.get(identifier);
         if (lastCommand) {
           await session.execute(lastCommand);
         } else {
@@ -105,10 +111,10 @@ export function apply(ctx: Context, config: Config) {
       const txtCommandList = listAllCommands(config);
       logInfo(config, `指令列表txtCommandList：  ` + txtCommandList);
 
-      if (session.platform === "qq" || session.platform === "qqguild") {
+      if ((session.platform === "qq" || session.platform === "qqguild") && config.markdown_button_mode === "raw") {
         // 翻页按钮通过命令的第一个参数携带页码
         const page = Number(args?.[0]) || 1;
-        let markdownMessage = command_list_markdown(ctx, session, config, emojihub_bili_codecommand, page);
+        const markdownMessage = command_list_markdown(ctx, session, config, emojihub_bili_codecommand, page);
         await sendmarkdownMessage(ctx, session, markdownMessage, config);
       } else {
         const commandText = txtCommandList.join('\n');
@@ -135,21 +141,22 @@ export function apply(ctx: Context, config: Config) {
           }
 
           // 根据 config.repeatCommandDifferentiation 的值选择合适的 ID
-          const identifier = config.repeatCommandDifferentiation === 'userId' ? session.userId : session.channelId;
+          const identifier = getIdentifier(session);
           updateLastCommand(identifier, command);
 
           try {
-            let message;
+            let ids: string[];
             if ((session.platform === "qq" || session.platform === "qqguild") && (config.markdown_button_mode === "raw")) {
               if (imageResult.isLocal) {
                 const imageSize = imageResult.imageUrl ? await getLocalImageSize(imageResult.imageUrl) : undefined;
+                if (resources.disposed) return;
                 const assetsUrl = await resolveAssetsUrlForMarkdown(imageResult.imageUrl, imageResult.imagePath);
                 logInfo(config, `[assets] converted local image to url: ${assetsUrl}`);
-                message = await markdown(ctx, session, command, assetsUrl, config, imageResult.imageUrl, imageSize);
-                await sendmarkdownMessage(ctx, session, message, config);
+                const message = await markdown(ctx, session, command, assetsUrl, config, imageResult.imageUrl, imageSize);
+                ids = await sendmarkdownMessage(ctx, session, message, config);
               } else {
-                message = await markdown(ctx, session, command, imageResult.imageUrl, config);
-                await sendmarkdownMessage(ctx, session, message, config);
+                const message = await markdown(ctx, session, command, imageResult.imageUrl, config);
+                ids = await sendmarkdownMessage(ctx, session, message, config);
               }
             } else {
               if (imageResult.isLocal) {
@@ -176,34 +183,14 @@ export function apply(ctx: Context, config: Config) {
                 };
                 const messageContent = replacePlaceholders(format, context);
                 logInfo(config, "变量替换本地文件名称，messageContent：", messageContent)
-                try {
-                  message = await session.send(h.unescape(`${messageContent}`.replace(/\\n/g, '\n')));
-                } catch (error) {
-                  ctx.logger.error("发送本地图片失败：", error)
-                }
-
-              } else { // 网络图片
-                try {
-                  message = await session.send(h.image(imageResult.imageUrl));
-                } catch (error) {
-                  ctx.logger.error("发送网络图片失败：", error)
-                }
+                ids = await session.send(h.unescape(`${messageContent}`.replace(/\\n/g, '\n')));
+              } else {
+                ids = await session.send(h.image(imageResult.imageUrl));
               }
             }
-
-            if (!resources.disposed && config.deleteMsg) {
-              ctx.setTimeout(async () => {
-                try {
-                  await session.bot.deleteMessage(session.channelId, message);
-                } catch (error) {
-                  logError(`撤回消息失败: ${error}`);
-                  logError(error);
-                }
-              }, config.deleteMsgtime * 1000);
-            }
+            scheduleRecall(ctx, config, session.bot, session.channelId, ids);
           } catch (error) {
-            logError(`Error sending image:  ${error}`);
-            logError(error)
+            logError(`发送图片失败：${error}`);
           }
         });
     })
@@ -211,8 +198,8 @@ export function apply(ctx: Context, config: Config) {
 
   ctx.command(`${config.emojihub_bili_command}/${config.emojihub_onemore}`)
     .action(async ({ session, options }) => {
-      const identifier = config.repeatCommandDifferentiation === 'userId' ? session.userId : session.channelId;
-      const lastCommand = lastCommandByChannel[identifier];
+      const identifier = getIdentifier(session);
+      const lastCommand = lastCommandByChannel.get(identifier);
 
       logInfo(config, '尝试在区分ID ' + identifier + ' 中执行最后一个命令： ' + lastCommand);
       if (lastCommand) {
@@ -235,189 +222,5 @@ export function apply(ctx: Context, config: Config) {
       }
     });
 
-  if (config.autoEmoji === "定量消息发送" && (config.groupListmapping.length || config.allgroupautoEmoji)) {
-    const groups = {};
-    // 初始化特定群组的配置
-    config.groupListmapping.forEach(({ groupList, defaultemojicommand, count, enable }) => {
-      if (enable === true) {
-        // 如果enable为true，则将该群组标记为黑名单
-        groups[groupList] = { blacklisted: true };
-      } else {
-        groups[groupList] = { emojicommand: defaultemojicommand, threshold: count };
-      }
-    });
-
-    ctx.middleware(async (session, next) => {
-      const channelId = session.channelId;
-
-      // 确定当前群组是否在特定配置中并且是否被黑名单
-      let groupConfig = groups[channelId];
-
-      // 如果当前群组标记为黑名单，则直接跳过处理
-      if (groupConfig && groupConfig.blacklisted) {
-        return next();
-      }
-
-      // 如果当前群组没有特定配置，并且开启了全部群组自动表情包
-      if (!groupConfig && config.allgroupautoEmoji) {
-        // 初始化为全部群组的配置
-        groupConfig = {
-          count: 0,
-          emojicommand: config.allgroupemojicommand,
-          threshold: config.count
-        };
-        groups[channelId] = groupConfig; // 记录配置以供后续使用
-      }
-
-      // 如果存在配置，处理表情包逻辑
-      if (groupConfig) {
-        groupConfig.count = (groupConfig.count || 0) + 1; // 增加消息计数
-        logInfo(config, `${channelId} ：${groupConfig.count} ：${session.content}`)
-        // 达到触发条件
-        if (groupConfig.count >= groupConfig.threshold) {
-          const randomNumber = Math.random();
-          // 触发概率判断
-          if (randomNumber <= config.triggerprobability) {
-            logInfo(config, `定量消息发送：概率判断：${randomNumber} <= ${config.triggerprobability} 触发表情包`) // 打印触发日志
-            let emojicommands = groupConfig.emojicommand.split(/\n|,|，/).map(cmd => cmd.trim());
-            const randomCommand = emojicommands[Math.floor(Math.random() * emojicommands.length)];
-            logInfo(config, `随机选择的指令: ${randomCommand}`);
-            const emojiConfig = config.MoreEmojiHubList.find(({ command }) => command === randomCommand);
-            if (emojiConfig) {
-              const imageResult = await determineImagePath(emojiConfig.source_url, config, channelId, emojiConfig.command, ctx);
-              if (resources.disposed) return next();
-              if (imageResult.imageUrl) {
-                try {
-                  groupConfig.count = 0; // 重置消息计数
-                  let message;
-                  if (imageResult.isLocal) { //本地图片
-                    message = h.image(imageResult.imageUrl);
-                  } else {
-                    message = h.image(imageResult.imageUrl);
-                  }
-                  let sentMessage = await session.send(message);
-                  // 如果需要撤回消息
-                  if (!resources.disposed && config.deleteMsg) {
-                    ctx.setTimeout(async () => {
-                      try {
-                        await session.bot.deleteMessage(session.channelId, sentMessage[0]);
-                      } catch (error) {
-                        logError(`撤回消息失败: ${error}`);
-                      }
-                    }, config.deleteMsgtime * 1000);
-                  }
-                } catch (error) {
-                  logError(`发送图片错误: ${error}`);
-                }
-              } else {
-                groupConfig.count = 0; // 图片不存在，重置计数
-              }
-            }
-          } else {
-            groupConfig.count = 0; // 没有触发表情包，重置计数
-            const comparisonSymbol = randomNumber <= config.triggerprobability ? "<=" : ">"; // 根据比较结果设置比较符号
-            logInfo(config, `定量消息发送：概率判断：${randomNumber} ${comparisonSymbol} ${config.triggerprobability}\n此次不发送表情包，并且重置计数。`)
-          }
-        }
-      }
-      return next();
-    }, config.middleware);
-  }
-
-
-  ctx.on('ready', () => {
-    if (config.autoEmoji === "定时发送" && config.groupListmapping.length && ctx.cron) {
-      // const bot = ctx.bots[config.bot];
-      const bot = Object.values(ctx.bots).find(b => b.selfId === config.botId || b.user?.id === config.botId);
-      if (!bot || bot.status !== Universal.Status.ONLINE) {
-        ctx.logger.error(`[定时发送] 机器人离线或未找到: ${config.botId}`);
-        return;
-      } else {
-        ctx.logger.info(`定时成功：将由 ${config.botId} 执行`);
-      }
-      if (bot == null) return;
-
-      const groups = {};
-      // 初始化特定群组的配置
-      config.groupListmapping.forEach(({ groupList, defaultemojicommand, cronTime, enable }) => {
-        if (enable === true) {
-          // 如果enable为true，则将该群组标记为黑名单
-          groups[groupList] = { blacklisted: true };
-        } else {
-          groups[groupList] = { emojicommand: defaultemojicommand, cronTime };
-        }
-      });
-
-      // 定时触发表情包
-      for (const channelId in groups) {
-        const groupConfig = groups[channelId];
-
-        // 如果当前群组标记为黑名单，则跳过处理
-        if (groupConfig && groupConfig.blacklisted) {
-          continue;
-        }
-
-        // 如果当前群组没有特定配置，则跳过
-        if (!groupConfig) {
-          continue;
-        }
-
-        // 如果存在配置，设置定时任务
-        if (groupConfig) {
-          ctx.inject(['cron'], (cronCtx) => {
-            cronCtx.cron(groupConfig.cronTime, async () => {
-              const randomNumber = Math.random();
-              // 触发概率判断
-              if (randomNumber <= config.triggerprobability) {
-                logInfo(config, `尝试向 ${channelId} 定时发送表情包中...`)
-                let emojicommands = groupConfig.emojicommand.split(/\n|,|，/).map(cmd => cmd.trim());
-                const randomCommand = emojicommands[Math.floor(Math.random() * emojicommands.length)];
-                const emojiConfig = config.MoreEmojiHubList.find(({ command }) => command === randomCommand);
-                if (emojiConfig) {
-                  const imageResult = await determineImagePath(emojiConfig.source_url, config, channelId, emojiConfig.command, ctx);
-                  if (resources.disposed || !cronCtx.scope.isActive) return;
-                  if (imageResult.imageUrl) {
-                    try {
-                      let message;
-                      if (imageResult.isLocal) { //本地图片
-                        message = h.image(imageResult.imageUrl);
-                      } else {
-                        message = h.image(imageResult.imageUrl);
-                      }
-
-                      // 判断是群聊还是私聊
-                      if (!channelId.includes("private")) {
-                        await bot.sendMessage(channelId, message);
-                      } else {
-                        const userId = channelId.replace("private:", "");
-                        await bot.sendPrivateMessage(userId, message);
-                      }
-
-                      // 如果需要撤回消息
-                      if (!resources.disposed && cronCtx.scope.isActive && config.deleteMsg) {
-                        cronCtx.setTimeout(async () => {
-                          try {
-                            await bot.deleteMessage(channelId, message);
-                          } catch (error) {
-                            logError(`撤回消息失败: ${error}`);
-                          }
-                        }, config.deleteMsgtime * 1000);
-                      }
-                    } catch (error) {
-                      logError(`发送图片错误: ${error}`);
-                    }
-                  }
-                }
-              } else {
-                const comparisonSymbol = randomNumber <= config.triggerprobability ? "<=" : ">"; // 根据比较结果设置比较符号
-                logInfo(config, `定时发送：概率判断结果：${randomNumber} ${comparisonSymbol} ${config.triggerprobability}\n此次不发送表情包。`)
-              }
-            });
-          })
-        }
-      }
-    } else if (config.autoEmoji === "定时发送" && config.groupListmapping.length && !ctx.cron) {
-      ctx.logger.error("cron 服务加载失败！")
-    }
-  })
+  registerAutomatic(ctx, config);
 }

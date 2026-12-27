@@ -2,7 +2,12 @@ import { Context, Session } from 'koishi';
 import type { DeerPipeTable } from './index';
 
 // 按用户排队，互相帮签时同时占用双方的队列。
-export function createLedger(ctx: Context, config, logger: Context['logger']) {
+interface CostTable {
+  checkin_reward: { command: string; cost: number }[];
+  store_item: { item: string; cost: number }[];
+}
+
+export function createLedger(ctx: Context, config: import('./index').PluginConfig, logger: Context['logger']) {
   const pending = new Map<string, Promise<void>>();
   let stopped = false;
   function stop() {
@@ -98,7 +103,7 @@ export function createLedger(ctx: Context, config, logger: Context['logger']) {
     return null;
   }
 
-  function getCostTable(session: Session, targetId = session.userId) {
+  function getCostTable(session: Session, targetId = session.userId): CostTable {
     const prices = config.special_cost;
     return prices?.[targetId] ?? prices?.[session.channelId] ?? config.cost;
   }

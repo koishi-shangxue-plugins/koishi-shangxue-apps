@@ -593,7 +593,7 @@ export const msgFunctions = {
         })
         // 寻找 item
         const folderId = echoList[1]
-        const folder = chatStore.chatInfo.info.group_files.find((item) => {
+        const folder = chatStore.chatInfo.info.group_files.find((item: GroupFileFolderElem) => {
             return item.folder_id == folderId
         })
         if (folder) {

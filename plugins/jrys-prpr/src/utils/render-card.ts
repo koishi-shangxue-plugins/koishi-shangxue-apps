@@ -28,7 +28,7 @@ export async function renderFortuneCardImage(
   dJson: JrysData,
   backgroundBuffer: Buffer,
   backgroundMimeType: string,
-  logInfo: (...args: any[]) => void,
+  logInfo: (...args: unknown[]) => void,
   now: Date,
 ): Promise<Buffer> {
   if (!ctx.puppeteer) {
@@ -38,13 +38,20 @@ export async function renderFortuneCardImage(
   const backgroundDataUrl = bufferToDataUrl(backgroundBuffer, backgroundMimeType)
   const html = await generateFortuneHTML(ctx, session, config, dJson, backgroundDataUrl, logInfo, now)
 
+  if (!ctx.scope.isActive) throw new Error('插件已停用')
   const page = await ctx.puppeteer.page()
+  if (!ctx.scope.isActive) {
+    await page.close()
+    throw new Error('插件已停用')
+  }
+  const release = ctx.on('dispose', () => page.close().catch(() => {}))
   try {
     await page.setViewport({ width: 1080, height: 1920, deviceScaleFactor: 1 })
     await page.setContent(html, { waitUntil: 'load' })
     await waitForCaptureReady(page)
     return await page.screenshot({ type: 'png' })
   } finally {
-    await page.close().catch(() => {})
+    release()
+    if (!page.isClosed()) await page.close().catch(() => {})
   }
 }

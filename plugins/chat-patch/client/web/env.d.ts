@@ -54,10 +54,7 @@ declare interface Window {
       platform?: string
       versions?: Record<string, string>
     }
-    ipcRenderer?: {
-      invoke?: (...args: unknown[]) => Promise<unknown>
-      on?: (...args: unknown[]) => void
-    }
+    ipcRenderer?: import('@electron-toolkit/preload').IpcRenderer
     webUtils?: {
       getPathForFile?: (file: File) => string
     }

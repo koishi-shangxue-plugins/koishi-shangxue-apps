@@ -44,7 +44,7 @@ export class Logger {
      * @param mode 日志类型
      * @param args 日志内容
      */
-    add(type: LogType, args: string, data = '' as any, hidden = false) {
+    add(type: LogType, args: string, data: unknown = '', hidden = false) {
         const logLevel = Option.get('log_level')
         // 错误模式只输出 ERR；调试模式输出全部日志
         if (logLevel === 'debug') {
@@ -75,7 +75,7 @@ export class Logger {
      * @param type 日志类型
      * @param args 日志内容
      */
-    private print(type: LogType, args: string, data: any, hidden: boolean) {
+    private print(type: LogType, args: string, data: unknown, hidden: boolean) {
         const error = new Error()
         // 浏览器类型，用于判断是不是 webkit
         let isWebkit = /webkit/i.test(navigator.userAgent)
@@ -110,22 +110,24 @@ export class Logger {
         // 打印日志
         let typeStr = LogType[type]
         if (typeStr === 'WS') {
+            const info = data && typeof data === 'object' ? data as Record<string, unknown> : {}
+            const echo = typeof info.echo === 'string' ? info.echo.replace('send_', '') : ''
             if (args.startsWith('GET')) {
                 args = args.substring(4)
                 typeStr = '◀'
-                if(data.echo) {
-                    typeStr += ` ${data.echo.replace('send_', '')}`
-                } else if(data.post_type) {
-                    typeStr += ` ${data.post_type}`
+                if (echo) {
+                    typeStr += ` ${echo}`
+                } else if(info.post_type) {
+                    typeStr += ` ${info.post_type}`
                 }
             } else if (args.startsWith('PUT')) {
                 args = args.substring(4)
                 typeStr = '▶'
-                if(data.action) {
-                    typeStr += ` ${data.action}`
+                if(info.action) {
+                    typeStr += ` ${info.action}`
                 }
-                if(data.echo) {
-                    typeStr += ` -> ${data.echo.replace('send_', '')}`
+                if (echo) {
+                    typeStr += ` -> ${echo}`
                 }
             }
         }

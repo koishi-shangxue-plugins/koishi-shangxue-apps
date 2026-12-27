@@ -47,8 +47,8 @@ export async function transformUrl(bot: NextChatBot, elementString: string): Pro
     logInfo(`[${bot.selfId}] 媒体转存成功，耗时: ${duration}ms, URL: ${url.substring(0, 100)}`)
     return url
   } catch (error) {
-    loggerError(`[${bot.selfId}] 媒体转存失败:`, error.message)
-    if (error.stack) {
+    loggerError(`[${bot.selfId}] 媒体转存失败:`, error instanceof Error ? error.message : String(error))
+    if (error instanceof Error && error.stack) {
       loggerError(`[${bot.selfId}] 错误堆栈:`, error.stack)
     }
     return ''

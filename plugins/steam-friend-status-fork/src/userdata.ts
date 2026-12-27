@@ -1,217 +1,97 @@
-// src/userdata.ts
-import { Context } from "koishi";
-import * as path from "node:path";
-import * as fs from "node:fs";
-import { getPluginLogger } from "./logger";
+import type { Context } from "koishi";
+import { resolve, join } from "node:path";
+import { UserFile } from "./user-file";
 
-// 用户游戏会话数据结构
 interface GameSession {
   gameName: string;
-  startTime: number; // 开始时间戳（毫秒）
+  startTime: number;
 }
 
-// 用户在不同群组的昵称数据结构
-interface UserNicknames {
-  [channelId: string]: string; // 群组ID -> 昵称
+type UserNicknames = Record<string, string>;
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-// 所有用户的游戏会话数据
-interface GameSessionsData {
-  [userId: string]: GameSession;
+function isSession(value: unknown): value is GameSession {
+  return isRecord(value) && typeof value.gameName === "string" && Number.isFinite(value.startTime);
 }
 
-// 所有用户的昵称数据
-interface UserNicknamesData {
-  [userId: string]: UserNicknames;
+function isNicknames(value: unknown): value is UserNicknames {
+  return isRecord(value) && Object.values(value).every(name => typeof name === "string");
 }
 
-// 文件锁管理
-const fileLocks = new Map<string, Promise<void>>();
+interface UserFiles {
+  sessions: UserFile<GameSession>;
+  nicknames: UserFile<UserNicknames>;
+  owners: number;
+}
 
-/**
- * 获取数据文件路径
- */
-function getDataPath(ctx: Context, filename: string): string {
-  const dataDir = path.join(ctx.baseDir, "data", "steam-friend-status");
-  if (!fs.existsSync(dataDir)) {
-    fs.mkdirSync(dataDir, { recursive: true });
+const shared = new Map<string, UserFiles>();
+const instances = new WeakMap<Context, UserFiles>();
+
+// 同一数据目录的实例共用读写队列，最后一个实例卸载后释放缓存。
+export function openUserData(ctx: Context) {
+  const dir = resolve(ctx.baseDir, "data", "steam-friend-status");
+  const key = process.platform === "win32" ? dir.toLowerCase() : dir;
+  let files = shared.get(key);
+  if (!files) {
+    files = {
+      sessions: new UserFile(join(dir, "game-sessions.json"), isSession),
+      nicknames: new UserFile(join(dir, "user-nicknames.json"), isNicknames),
+      owners: 0,
+    };
+    shared.set(key, files);
   }
-  return path.join(dataDir, filename);
-}
+  files.owners++;
+  instances.set(ctx, files);
 
-/**
- * 获取文件锁，确保同一时间只有一个操作在访问文件
- */
-async function acquireLock(filepath: string): Promise<() => void> {
-  // 等待当前文件的锁释放
-  while (fileLocks.has(filepath)) {
-    await fileLocks.get(filepath);
-  }
-
-  // 创建新的锁
-  let releaseLock: () => void;
-  const lockPromise = new Promise<void>((resolve) => {
-    releaseLock = resolve;
-  });
-
-  fileLocks.set(filepath, lockPromise);
-
-  // 返回释放锁的函数
-  return () => {
-    fileLocks.delete(filepath);
-    releaseLock();
+  return async () => {
+    if (!instances.delete(ctx)) return;
+    await Promise.all([files.sessions.drain(), files.nicknames.drain()]);
+    if (--files.owners === 0) shared.delete(key);
   };
 }
 
-/**
- * 读取游戏会话数据（带锁）
- */
-async function loadGameSessionsLocked(ctx: Context): Promise<GameSessionsData> {
-  const filepath = getDataPath(ctx, "game-sessions.json");
-  try {
-    if (fs.existsSync(filepath)) {
-      const data = fs.readFileSync(filepath, "utf-8");
-      return JSON.parse(data);
-    }
-  } catch (error) {
-    getPluginLogger().warn("读取游戏会话数据失败:", error);
-  }
-  return {};
-}
-
-/**
- * 保存游戏会话数据（带锁）
- */
-async function saveGameSessionsLocked(ctx: Context, data: GameSessionsData): Promise<void> {
-  const filepath = getDataPath(ctx, "game-sessions.json");
-  const releaseLock = await acquireLock(filepath);
-
-  try {
-    fs.writeFileSync(filepath, JSON.stringify(data, null, 2), "utf-8");
-  } catch (error) {
-    getPluginLogger().error("保存游戏会话数据失败:", error);
-  } finally {
-    releaseLock();
-  }
-}
-
-/**
- * 记录用户开始玩游戏
- */
 export async function startGameSession(ctx: Context, userId: string, gameName: string): Promise<void> {
-  const sessions = await loadGameSessionsLocked(ctx);
-  sessions[userId] = {
-    gameName,
-    startTime: Date.now(),
-  };
-  await saveGameSessionsLocked(ctx, sessions);
+  const startTime = Date.now();
+  await instances.get(ctx)?.sessions.access(userId, () => ({ gameName, startTime }));
 }
 
-/**
- * 结束游戏会话并返回游玩时长（分钟）
- */
 export async function endGameSession(ctx: Context, userId: string): Promise<number | null> {
-  const sessions = await loadGameSessionsLocked(ctx);
-  const session = sessions[userId];
-
-  if (!session) {
-    return null;
-  }
-
-  const duration = Date.now() - session.startTime;
-  const minutes = Math.floor(duration / 60000); // 转换为分钟
-
-  // 删除会话记录
-  delete sessions[userId];
-  await saveGameSessionsLocked(ctx, sessions);
-
-  return minutes;
+  const endTime = Date.now();
+  const session = await instances.get(ctx)?.sessions.access(userId, () => undefined);
+  return session ? Math.floor((endTime - session.startTime) / 60000) : null;
 }
 
-/**
- * 获取用户当前游戏会话
- */
 export async function getGameSession(ctx: Context, userId: string): Promise<GameSession | null> {
-  const sessions = await loadGameSessionsLocked(ctx);
-  return sessions[userId] || null;
+  const session = await instances.get(ctx)?.sessions.access(userId);
+  return session ? { ...session } : null;
 }
 
-/**
- * 读取用户昵称数据（带锁）
- */
-async function loadUserNicknamesLocked(ctx: Context): Promise<UserNicknamesData> {
-  const filepath = getDataPath(ctx, "user-nicknames.json");
-  try {
-    if (fs.existsSync(filepath)) {
-      const data = fs.readFileSync(filepath, "utf-8");
-      return JSON.parse(data);
-    }
-  } catch (error) {
-    getPluginLogger().warn("读取用户昵称数据失败:", error);
-  }
-  return {};
-}
-
-/**
- * 保存用户昵称数据（带锁）
- */
-async function saveUserNicknamesLocked(ctx: Context, data: UserNicknamesData): Promise<void> {
-  const filepath = getDataPath(ctx, "user-nicknames.json");
-  const releaseLock = await acquireLock(filepath);
-
-  try {
-    fs.writeFileSync(filepath, JSON.stringify(data, null, 2), "utf-8");
-  } catch (error) {
-    getPluginLogger().error("保存用户昵称数据失败:", error);
-  } finally {
-    releaseLock();
-  }
-}
-
-/**
- * 设置用户在特定群组的昵称
- */
 export async function setUserNickname(ctx: Context, userId: string, channelId: string, nickname: string): Promise<void> {
-  const nicknames = await loadUserNicknamesLocked(ctx);
-  if (!nicknames[userId]) {
-    nicknames[userId] = {};
-  }
-  nicknames[userId][channelId] = nickname;
-  await saveUserNicknamesLocked(ctx, nicknames);
+  await instances.get(ctx)?.nicknames.access(userId, names =>
+    names?.[channelId] === nickname ? names : { ...names, [channelId]: nickname },
+  );
 }
 
-/**
- * 获取用户在特定群组的昵称
- */
 export async function getUserNickname(ctx: Context, userId: string, channelId: string): Promise<string | null> {
-  const nicknames = await loadUserNicknamesLocked(ctx);
-  return nicknames[userId]?.[channelId] || null;
+  const names = await instances.get(ctx)?.nicknames.access(userId);
+  const nickname = names?.[channelId];
+  return typeof nickname === "string" ? nickname : null;
 }
 
-/**
- * 删除用户在特定群组的昵称
- */
 export async function deleteUserNickname(ctx: Context, userId: string, channelId: string): Promise<void> {
-  const nicknames = await loadUserNicknamesLocked(ctx);
-  if (nicknames[userId]) {
-    delete nicknames[userId][channelId];
-    // 如果用户没有任何群组昵称了，删除整个用户记录
-    if (Object.keys(nicknames[userId]).length === 0) {
-      delete nicknames[userId];
-    }
-    await saveUserNicknamesLocked(ctx, nicknames);
-  }
+  await instances.get(ctx)?.nicknames.access(userId, names => {
+    if (typeof names?.[channelId] !== "string") return names;
+    const next = { ...names };
+    delete next[channelId];
+    return Object.keys(next).length ? next : undefined;
+  });
 }
 
-/**
- * 删除用户的所有昵称记录
- */
 export async function deleteAllUserNicknames(ctx: Context, userId: string): Promise<void> {
-  const nicknames = await loadUserNicknamesLocked(ctx);
-  if (nicknames[userId]) {
-    delete nicknames[userId];
-    await saveUserNicknamesLocked(ctx, nicknames);
-  }
+  await instances.get(ctx)?.nicknames.access(userId, () => undefined);
 }
 
 /**

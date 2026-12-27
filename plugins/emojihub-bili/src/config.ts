@@ -103,16 +103,19 @@ export interface Config {
   allgroupemojicommand?: string;
   botId?: string;
   markdown_button_mode: 'unset' | 'raw';
-  nested?: any;
-  nestedlist?: any;
+  nested?: { raw_markdown_button_content: string; raw_markdown_button_keyboard: string };
+  nestedlist?: { raw_markdown_button_content: string };
   LocalSendNetworkPicturesList?: string;
   deletePictime?: number;
   downloadConcurrency?: number;
-  consoleinfo: boolean;
+  debugLogging: boolean;
   allfileinfo?: boolean;
 }
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     emojihub_bili_command: Schema.string().default('emojihub-bili').description('`父级指令`的指令名称').pattern(/^\S+$/),
     emojihub_onemore: Schema.string().default('再来一张').description('`再来一张`的指令名称').pattern(/^\S+$/),
@@ -276,7 +279,7 @@ export const Config = Schema.intersect([
     LocalSendNetworkPicturesList: Schema.string().role('textarea', { rows: [2, 4] }).description('将`下列指令`对应的内容下载至本地，作为本地图片发送<br>请使用逗号分隔指令').default("").experimental(),
     deletePictime: Schema.number().default(10).description('若干`秒`后 删除下载的本地临时文件').experimental(),
     downloadConcurrency: Schema.number().min(1).max(16).step(1).default(4).description('同时下载的临时图片数量'),
-    consoleinfo: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
   }).description('调试选项'),
 
 ]) as Schema<Config>;

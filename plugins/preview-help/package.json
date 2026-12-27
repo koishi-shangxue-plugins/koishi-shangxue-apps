@@ -25,6 +25,9 @@
   "bugs": {
     "url": "https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps/issues"
   },
+  "devDependencies": {
+    "@koishijs/plugin-help": "^2.4.6"
+  },
   "peerDependencies": {
     "koishi": "^4.16.0"
   }

@@ -139,14 +139,14 @@ export function registerChatRoute(ctx: Context, config: Config) {
     } catch (error) {
       const processingTime = Date.now() - startTime
       loggerError(`[${config.selfId}] 处理请求时出错 (耗时: ${processingTime}ms):`, error)
-      loggerError(`[${config.selfId}] 错误堆栈:`, error.stack)
+      if (error instanceof Error) loggerError(`[${config.selfId}] 错误堆栈:`, error.stack)
 
       koaCtx.status = 500
       koaCtx.body = {
         error: {
           message: 'Internal server error',
           type: 'server_error',
-          details: error.message
+          details: error instanceof Error ? error.message : String(error)
         }
       }
     }

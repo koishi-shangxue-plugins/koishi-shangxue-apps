@@ -33,7 +33,7 @@ export type statusMsg = {
         softB: number
 }
 
-export const feedBackMsg = {
+export const feedBackMsg: Record<string, string> = {
         "feedback-0": "A通道：○",
         "feedback-1": "A通道：△",
         "feedback-2": "A通道：□",
@@ -76,7 +76,7 @@ class DgLab {
         private softA: number
         private softB: number
 
-        constructor(ctx: Context, endpoint: string, private logger: Logger, private release: () => void) {
+        constructor(ctx: Context, endpoint: string, private logger: Logger, private readonly debug: (message: string, ...args: unknown[]) => void, private release: () => void) {
                 this.endpoint = endpoint
 
                 // 连接到默认dg-lab ws服务器
@@ -97,7 +97,7 @@ class DgLab {
 
         private connectInit() {
                 this.ws.onopen = () => {
-                        this.logger.info("已创建新连接至", this.endpoint)
+                        this.debug("已创建新连接至", this.endpoint)
                 }
                 this.ws.onmessage = (event) => {
                         if (this.closedReason) return
@@ -118,22 +118,22 @@ class DgLab {
                                                 this.connectionId = message.clientId
                                                 this.cancelTimeout()
                                                 this.settle()
-                                                this.logger.info(`[${this.connectionId}]已连接至${this.endpoint}`)
+                                                this.debug(`[${this.connectionId}]已连接至${this.endpoint}`)
                                                 this.connectUrl = `https://www.dungeon-lab.com/app-download.php#DGLAB-SOCKET#${this.endpoint}/${this.connectionId}`
-                                                this.logger.info(`连接URL: ${this.connectUrl}`)
+
                                         } else {
                                                 if (message.clientId != this.connectionId) {
-                                                        this.logger.info('收到不正确的target消息' + message.message)
+                                                        this.debug('收到不正确的target消息' + message.message)
                                                         return
                                                 }
                                                 this.targetWSId = message.targetId
-                                                this.logger.info(`[${this.connectionId}]已绑定至${this.targetWSId}`)
+                                                this.debug(`[${this.connectionId}]已绑定至${this.targetWSId}`)
                                         }
                                         break
 
                                 case "break":
                                         if (message.targetId != this.targetWSId) return
-                                        this.logger.info(`[${this.connectionId}]连接已断开`)
+                                        this.debug(`[${this.connectionId}]连接已断开`)
                                         break
 
                                 case "error":
@@ -151,7 +151,7 @@ class DgLab {
                                                 this.softA = numbers[2]
                                                 this.softB = numbers[3]
                                         } else if (message.message.includes("feedback")) {
-                                                this.logger.info(`[${this.connectionId}]设置波形: ${feedBackMsg[message.message]}`)
+                                                this.debug(`[${this.connectionId}]设置波形: ${feedBackMsg[message.message]}`)
 
                                                 let msg: feedbackMsg = {
                                                         type: "clientMsg",
@@ -209,7 +209,7 @@ class DgLab {
                                         break
 
                                 default:
-                                        this.logger.info("收到其他消息：" + JSON.stringify(message)) // 输出其他类型的消息到控制台
+                                        this.debug("收到其他消息：" + JSON.stringify(message)) // 输出其他类型的消息到控制台
                                         break
                         }
                 }
@@ -218,7 +218,7 @@ class DgLab {
                         this.Close("连接发生错误")
                 }
                 this.ws.onclose = () => {
-                        this.logger.info(`[${this.connectionId}]连接已断开`)
+                        this.debug(`[${this.connectionId}]连接已断开`)
                         this.finish("连接已断开")
                 }
         }
@@ -430,6 +430,7 @@ class Room {
 export default class DgLuna extends Service {
         private dglabs: Map<string, DgLab>
         private rooms: Set<Room>
+        private readonly debugLogging: boolean
         private connections = new Set<DgLab>()
         private disposed = false
         private endpoint: string
@@ -437,6 +438,7 @@ export default class DgLuna extends Service {
                 super(ctx, "dgluna")
                 this.dglabs = new Map<string, DgLab>()
                 this.rooms = new Set<Room>()
+                this.debugLogging = config.debugLogging ?? false
                 this.endpoint = config.endpoint
                 ctx.on('dispose', () => {
                         this.disposed = true
@@ -456,7 +458,9 @@ export default class DgLuna extends Service {
 
                 if (this.disposed) throw new Error("插件已卸载")
                 // 在握手前登记连接，异常断开时同步清除房间中的失效引用。
-                const dglab = new DgLab(this.ctx, endpoint, logger, () => {
+                const dglab = new DgLab(this.ctx, endpoint, logger, (message, ...args) => {
+                        if (this.debugLogging) logger.info(message, ...args)
+                }, () => {
                         this.connections.delete(dglab)
                         for (const [id, item] of this.dglabs) {
                                 if (item === dglab) this.dglabs.delete(id)

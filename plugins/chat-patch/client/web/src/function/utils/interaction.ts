@@ -222,14 +222,15 @@ export function useKeyboard(...args: [string, ...string[], () => boolean | undef
     // 支持组合键，如 'ctrl+shift+alt+s' 或 'a+b+c'
     const keyList = args[0].toLowerCase().split('+').map(k => k.trim())
     const cb = args[1] as () => boolean | undefined
-    const modifierKeys = ['ctrl', 'shift', 'alt', 'meta']
+    const modifierKeys = ['ctrl', 'shift', 'alt', 'meta'] as const
+    const isModifier = (key: string): key is typeof modifierKeys[number] => modifierKeys.some(item => item === key)
 
     useEventListener(document, 'keydown', (event) => {
         let allMatch = true
 
         for (const key of keyList) {
-            if (modifierKeys.includes(key)) {
-                if (!event[`${key}Key`]) {
+            if (isModifier(key)) {
+                if (!event[`${key}Key` as const]) {
                     allMatch = false
                     break
                 }

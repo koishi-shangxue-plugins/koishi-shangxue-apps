@@ -1,5 +1,5 @@
 import type {} from 'koishi-plugin-puppeteer';
-import type { Context } from 'koishi';
+import type { Context, Session } from 'koishi';
 import { h, Schema } from 'koishi';
 const name = "screenshot-links";
 const inject = ["logger", "puppeteer"];
@@ -38,6 +38,9 @@ const usage = `
 `;
 
 const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     workmodel: Schema.union([
       Schema.const('command').description('指令'),
@@ -99,7 +102,7 @@ const Config = Schema.intersect([
   }).description('权限设置'),
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('启用日志调试模式').experimental(),
+    debugLogging: Schema.boolean().default(false).description('启用日志调试模式').experimental(),
   }).description('调试设置'),
 ]);
 
@@ -109,14 +112,14 @@ export async function apply(ctx: Context, config: PluginConfig) {
   ctx.on('ready', () => {
     const logger = ctx.logger(name);
 
-    function logInfo(message, data = "") {
-      if (config.loggerinfo) {
+    function logInfo(message: string, data: unknown = "") {
+      if (config.debugLogging) {
         logger.info(message, data);
       }
     }
 
     // 频道鉴权
-    function checkChannelPermission(session) {
+    function checkChannelPermission(session: Session) {
       logInfo(`频道 ${session.channelId} 触发鉴权`)
       if (session.isDirect && config.isDirectsession) {
         return true
@@ -135,7 +138,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     }
 
     // 检查用户是否有权限使用截图功能
-    function checkUserPermission(userId) {
+    function checkUserPermission(userId: string) {
       logInfo(`用户 ${userId} 触发鉴权`)
       if (config.userWhitelist && config.userWhitelist.length > 0) {
         return config.userWhitelist.includes(userId);
@@ -147,7 +150,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     }
 
     // 检查域名是否允许截图
-    function checkDomainPermission(url) {
+    function checkDomainPermission(url: string) {
       try {
         const domain = new URL(url).hostname;
         logInfo(`用户输入链接： ${url}`, `解析到域名：${domain}`)
@@ -164,14 +167,14 @@ export async function apply(ctx: Context, config: PluginConfig) {
     }
 
     // 从URL映射表中查找URL
-    function findUrlFromMap(name) {
-      const urlMap = config.urlmaplist || [];
+    function findUrlFromMap(name: string) {
+      const urlMap: { name: string; url: string }[] = config.urlmaplist || [];
       const found = urlMap.find(item => item.name === name);
       return found ? found.url : null;
     }
 
     // 格式化URL，确保有正确的协议
-    function formatUrl(url) {
+    function formatUrl(url: string) {
       const { protocols } = config;
       const scheme = /^(\w+):\/\//.exec(url);
 
@@ -185,7 +188,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     }
 
     // 截图功能的核心实现
-    async function takeScreenshot(session, url: string, options: { selector?: string } = {}) {
+    async function takeScreenshot(session: Session, url: string, options: { selector?: string } = {}) {
       logInfo(`正在截取网页：${url}`);
 
       if (!checkUserPermission(session.userId)) {
@@ -337,10 +340,10 @@ export async function apply(ctx: Context, config: PluginConfig) {
           const contentParsed = h.parse(session.stripped.content);
 
           // 提取所有文本类型的元素内容
-          const textContents = [];
+          const textContents: string[] = [];
 
           // 递归函数，用于遍历消息元素树
-          function extractTextContent(elements) {
+          function extractTextContent(elements: h[]) {
             if (!elements || !Array.isArray(elements)) return;
 
             for (const element of elements) {
@@ -383,8 +386,8 @@ export async function apply(ctx: Context, config: PluginConfig) {
           }
         } catch (error) {
           // 错误处理
-          logger.error(`截图中间件出错: ${error.message}`);
-          logInfo(`错误堆栈: ${error.stack}`);
+          logger.error(`截图中间件出错: ${error instanceof Error ? error.message : String(error)}`);
+          logInfo(`错误堆栈: ${error instanceof Error ? error.stack : String(error)}`);
         }
 
         // 无论是否处理了截图，都继续传递给下一个中间件

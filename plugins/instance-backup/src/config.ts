@@ -17,7 +17,7 @@ export interface Config {
   /** cron 表达式 */
   cronvalue: string
   /** 调试日志开关 */
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 export function isCommandTrigger(mode: TriggerMode): boolean {
@@ -44,6 +44,9 @@ const backupItem = Schema.path({
 })
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     triggerMode: Schema.union([
       Schema.const('command').description('指令触发'),
@@ -85,7 +88,7 @@ export const Config: Schema<Config> = Schema.intersect([
   }).description('进阶设置'),
 
   Schema.object({
-    loggerinfo: Schema.boolean()
+    debugLogging: Schema.boolean()
       .default(false)
       .description('输出详细备份调试日志'),
   }).description('调试设置'),

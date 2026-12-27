@@ -48,7 +48,7 @@ export function registerBootstrap(
       historyPageSize: config.historyPageSize,
       maxMediaFiles: config.maxMediaFiles,
       blockedPlatforms: [],
-      loggerinfo: config.loggerinfo,
+      debugLogging: config.debugLogging,
     }
   }, { authority: 4 })
 

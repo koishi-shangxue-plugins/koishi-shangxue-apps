@@ -3,7 +3,7 @@ import { createLedger } from './ledger';
 import { createCalendar } from './calendar';
 import { registerLeaderboard } from './leaderboard';
 
-export async function registerCommands(ctx: Context, config, logger: Context['logger'], logInfo: (data: unknown) => void) {
+export async function registerCommands(ctx: Context, config: import('./index').PluginConfig, logger: Context['logger'], logInfo: (data: unknown) => void) {
   const { serial, stop, loadRecord, checkIn, save, getUserCurrency, lookupId, getCostTable } = createLedger(ctx, config, logger);
   let disposed = false;
   ctx.on('dispose', () => {
@@ -384,7 +384,7 @@ export async function registerCommands(ctx: Context, config, logger: Context['lo
         }
       });
     });
-  async function sendWithDelete(session, content) {
+  async function sendWithDelete(session: import('koishi').Session, content: h.Fragment) {
     if (disposed) return;
     if (!config.delete_message_after_signin) {
       // 如果未开启撤回功能，直接发送消息

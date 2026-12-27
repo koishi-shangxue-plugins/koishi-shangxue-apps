@@ -7,7 +7,7 @@ export interface Config {
   file_name_v2: string[]
   send_sequence: string[]
   Allow_INTERACTION_CREATE: boolean
-  consoleinfo: boolean
+  debugLogging: boolean
 }
 
 export interface QQMessageApi {

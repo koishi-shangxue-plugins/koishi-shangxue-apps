@@ -213,13 +213,15 @@ export function jumpToChat(userId: string, msgId: string) {
  * @param name 文件名
  * @param onprocess 下载进度回调
  * @param oncancel 下载取消回调
+ * @param onEnd 下载结束后释放调用方的临时资源
  * @returns 清理函数，用于移除监听器
  */
 export function downloadFile(
     url: string,
     name: string,
-    onprocess: (event: ProgressEvent & { [key: string]: any }) => undefined,
-    oncancel: (event: ProgressEvent & { [key: string]: any }) => undefined,
+    onprocess: (event: ProgressEvent) => undefined,
+    oncancel: (event: ProgressEvent) => undefined,
+    onEnd?: () => void,
 ): () => void {
     if (document.location.protocol == 'https:') {
         // 判断下载文件 URL 的协议
@@ -230,36 +232,44 @@ export function downloadFile(
     }
     if (backend.isWeb()) {
         try {
-            new FileDownloader({
-                url: url,
+            void new FileDownloader({
+                url,
                 autoStart: true,
                 process: onprocess,
-                nameCallback: function () {
-                    return name
-                },
-            })
+                nameCallback: () => name,
+            }).catch((error: unknown) => {
+                logger.error(error as Error, '下载文件失败')
+            }).finally(onEnd)
         } catch (e) {
+            onEnd?.()
             logger.error(e as Error, '下载文件失败')
         }
-        return () => {} // Web 平台不需要清理
-    } else {
-        // 创建命名回调函数以便后续移除
-        const processCallback = (event: any, data: any) => {
-            onprocess(data || event.payload)
-        }
-        const cancelCallback = (event: any, data: any) => {
-            oncancel(data || event.payload)
-        }
-        backend.addListener(undefined, 'sys:downloadBack', processCallback)
-        backend.addListener(undefined, 'sys:downloadCancel', cancelCallback)
-        backend.call(undefined, 'sys:download', false, {
-            downloadPath: url,
-            fileName: name,
-        })
-        // 返回清理函数
-        return () => {
-            backend.removeListener(undefined, 'sys:downloadBack', processCallback)
-            backend.removeListener(undefined, 'sys:downloadCancel', cancelCallback)
-        }
+        return () => {}
     }
+
+    let active = true
+    function cleanup() {
+        if (!active) return
+        active = false
+        backend.removeListener(undefined, 'sys:downloadBack', processCallback)
+        backend.removeListener(undefined, 'sys:downloadCancel', cancelCallback)
+        onEnd?.()
+    }
+    // Electron 通过第二个参数传进度，Tauri 使用事件的 payload。
+    function processCallback(event: { payload: ProgressEvent }, data?: ProgressEvent) {
+        const progress = data ?? event.payload
+        onprocess(progress)
+        if (progress.total > 0 && progress.loaded >= progress.total) cleanup()
+    }
+    function cancelCallback(event: { payload: ProgressEvent }, data?: ProgressEvent) {
+        oncancel(data ?? event.payload)
+        cleanup()
+    }
+    backend.addListener(undefined, 'sys:downloadBack', processCallback)
+    backend.addListener(undefined, 'sys:downloadCancel', cancelCallback)
+    backend.call(undefined, 'sys:download', false, {
+        downloadPath: url,
+        fileName: name,
+    })
+    return cleanup
 }

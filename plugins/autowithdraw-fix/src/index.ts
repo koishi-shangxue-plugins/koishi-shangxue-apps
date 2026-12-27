@@ -1,5 +1,6 @@
 import { Context, Schema, h } from "koishi";
 import { createTracker, originKey } from "./tracker";
+import { registerReceipts } from "./receipts";
 
 export const name = "autowithdraw-fix";
 export const inject = ["logger"];
@@ -27,15 +28,18 @@ export const usage = `
 
 目前仅在 onebot 平台测试 实际可用！
 
-已知bug：由于[before send 事件特性](https://koishi.chat/zh-CN/api/core/events.html#%E4%BA%8B%E4%BB%B6-before-send)，发送消息时，无法回显messageId。
-
-这会导致其他插件一直判断为消息发送失败（但实际发送成功）。
-
 ---
 `;
 
 export const Config =
   Schema.intersect([
+    // 兼容旧配置，显式填写的新开关优先。
+    Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+      (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+    Schema.transform(Schema.object({ loggerinfo_content: Schema.boolean(), debugContent: Schema.boolean() }),
+      (data): { debugContent?: boolean } => data.debugContent == null && data.loggerinfo_content != null ? { debugContent: data.loggerinfo_content } : {}, true).hidden(),
+    Schema.transform(Schema.object({ loggerinfo_setInterval: Schema.boolean(), debugInterval: Schema.boolean() }),
+      (data): { debugInterval?: boolean } => data.debugInterval == null && data.loggerinfo_setInterval != null ? { debugInterval: data.loggerinfo_setInterval } : {}, true).hidden(),
     Schema.object({
       enableplatform: Schema.array(String).role('table').default(["onebot",]).description("允许应用的平台。在下列平台之外，本插件不会生效<br>注意 本插件仅在`onebot`平台实测可用，并且`qq`平台无法使用。其他平台可用性未知。"),
     }).description('基础设置'),
@@ -104,9 +108,9 @@ export const Config =
     ]),
 
     Schema.object({
-      loggerinfo: Schema.boolean().default(false).description("日志调试：一般输出<br>提issue时，请开启此功能 并且提供BUG复现日志").experimental(),
-      loggerinfo_content: Schema.boolean().default(false).description("日志调试：代发内容输出(content)<br>非开发者请勿改动").experimental(),
-      loggerinfo_setInterval: Schema.boolean().default(false).description("日志调试：20 秒 定时打印 变量-视检<br>非开发者请勿改动").experimental(),
+      debugLogging: Schema.boolean().default(false).description("日志调试：一般输出<br>提issue时，请开启此功能 并且提供BUG复现日志").experimental(),
+      debugContent: Schema.boolean().default(false).description("日志调试：代发内容输出(content)<br>非开发者请勿改动").experimental(),
+      debugInterval: Schema.boolean().default(false).description("日志调试：20 秒 定时打印 变量-视检<br>非开发者请勿改动").experimental(),
     }).description('调试设置'),
   ]);
 
@@ -123,14 +127,14 @@ interface PluginConfig {
     value: string;
     replacecontent: boolean;
   }[];
-  loggerinfo: boolean;
-  loggerinfo_content: boolean;
-  loggerinfo_setInterval: boolean;
+  debugLogging: boolean;
+  debugContent: boolean;
+  debugInterval: boolean;
 }
 
 export function apply(ctx: Context, config: PluginConfig) {
   const debug = (...args: unknown[]) => {
-    if (config.loggerinfo) ctx.logger(`DEV:${name}`).info(args);
+    if (config.debugLogging) ctx.logger(`DEV:${name}`).info(args);
   };
   const tracker = createTracker(
     ctx, config.withdrawExpire,
@@ -138,7 +142,7 @@ export function apply(ctx: Context, config: PluginConfig) {
     (id, error) => ctx.logger.error(`撤回失败，消息 ID: ${id}`, error),
   );
 
-  if (config.loggerinfo) {
+  if (config.debugLogging) {
     ctx.command('撤回测试').action(async ({ session }) => {
       debug(await session.send(h.quote(session.messageId) + "即时回复111"));
       debug(await session.send("即时回复222"));
@@ -148,12 +152,13 @@ export function apply(ctx: Context, config: PluginConfig) {
       if (ctx.scope.isActive) debug(await session.send("延时回复222"));
     });
 
-    if (config.loggerinfo_setInterval) {
+    if (config.debugInterval) {
       ctx.setInterval(() => debug("原消息关联数", tracker.size), 20000);
     }
   }
 
-  ctx.on("before-send", async (output, options) => {
+  const getReceipt = registerReceipts(ctx, config.enableplatform, error => ctx.logger.error("记录回复失败", error));
+  ctx.on("before-send", (output, options) => {
     const input = options?.session;
     if (!input || input.type === 'send' || !config.enableplatform.includes(input.platform)) return;
     const key = originKey(input);
@@ -162,29 +167,28 @@ export function apply(ctx: Context, config: PluginConfig) {
     if (tracker.withdrawn(key)) return true;
     if (config.returntable?.some(item => content.includes(item.include))) return;
 
-    let prefix = '';
+    const prefix: h[] = [];
     if (config.quoteEnable && !config.returnquotetable?.some(item => content.includes(item.include))) {
       for (const item of config.morequoteEnable ?? []) {
         try {
-          const value = item.replacecontent ? new Function('session', `return ${item.value}`)(input) : item.value;
-          prefix += h[item.hModel](value);
+          const value: unknown = item.replacecontent ? new Function('session', `return ${item.value}`)(input) : item.value;
+          if (value != null) prefix.push(h[item.hModel](String(value)));
         } catch (error) {
           ctx.logger.error(`生成前缀 h.${item.hModel} 失败`, error);
         }
       }
     }
 
-    if (config.loggerinfo_content) debug("代发内容", prefix + content);
+    // 原地追加前缀，保留原始消息元素和后续 before-send 处理。
+    if (prefix.length) output.elements = [...prefix, ...output.elements];
+    if (config.debugContent) debug("发送内容", output.content);
+    const receipt = getReceipt(options);
+    if (!receipt) return;
     const record = tracker.begin(key);
-    try {
-      const ids = await output.send(prefix + content);
-      debug("代发消息编号", ids);
-      await tracker.sent(key, record, output, ids ?? []);
-    } catch (error) {
-      ctx.logger.error("代发或记录回复失败", error);
-    }
-    // 已尝试代发，不能因回执异常或撤回竞争再走一遍原始发送。
-    return true;
+    receipt.record = async ids => {
+      debug("回复消息编号", ids);
+      await tracker.sent(key, record, output, ids);
+    };
   }, true);
 
   ctx.on("message-deleted", async (session) => {

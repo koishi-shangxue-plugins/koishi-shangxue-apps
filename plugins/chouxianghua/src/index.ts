@@ -25,14 +25,17 @@ export interface EmojiMap {
 export interface Config {
   commandname: string;
   commandname2: string;
-  loggerinfo: boolean;
+  debugLogging: boolean;
 }
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     commandname: Schema.string().default("抽象话").description("抽象话命令名称"),
     commandname2: Schema.string().default("还原抽象话").description("还原抽象话命令名称"),
-    loggerinfo: Schema.boolean().default(true).description("日志调试模式").hidden(),
+    debugLogging: Schema.boolean().default(true).description("日志调试模式").hidden(),
   }).description('基础设置'),
 ]);
 

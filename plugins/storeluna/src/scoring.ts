@@ -67,6 +67,10 @@ function calculateQualityScore({
   maintainersCount,
   contributorsCount,
   hasLicense
+}: {
+  hasDescription: boolean; hasRepository: boolean; hasHomepage: boolean
+  hasBugs: boolean; hasTypes: boolean; hasLicense: boolean
+  maintainersCount: number; contributorsCount: number
 }) {
   let score = 0
   if (hasDescription) score += 0.2
@@ -84,7 +88,7 @@ function calculateMaintenanceScore({
   lastUpdated,
   commitFrequency,
   maintainersCount
-}) {
+}: { lastUpdated: Date; commitFrequency: number; maintainersCount: number }) {
   const now = new Date()
   const monthsSinceUpdate = (now.getTime() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24 * 30)
 
@@ -100,7 +104,7 @@ function calculatePopularityScore({
   downloadCount,
   dependentsCount,
   starsCount
-}) {
+}: { downloadCount: number; dependentsCount: number; starsCount: number }) {
   const downloadScore = Math.min(downloadCount / 1000, 1)
   const dependentsScore = Math.min(dependentsCount / 10, 1)
   const starsScore = Math.min(starsCount / 100, 1)

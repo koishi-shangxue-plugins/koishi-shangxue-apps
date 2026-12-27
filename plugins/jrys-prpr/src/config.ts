@@ -2,6 +2,9 @@ import { Schema } from "koishi"
 import { defaultFortuneProbability, getDefaultBackgroundPaths } from "./constants"
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     command: Schema.string().default('jrysprpr').description("`签到`指令自定义"),
     command2: Schema.string().default('查看运势背景图').description("`原图`指令自定义"),
@@ -82,6 +85,6 @@ export const Config = Schema.intersect([
 
   Schema.object({
     Repeated_signin_for_different_groups: Schema.boolean().default(false).description("允许同一个用户从不同群组签到"),
-    consoleinfo: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
   }).description('调试功能'),
 ])

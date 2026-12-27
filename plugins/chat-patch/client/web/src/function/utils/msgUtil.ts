@@ -533,7 +533,7 @@ export function isShowTime(
  * @param level QQ 等级
  * @returns 图标数量
  */
-export function qqLevelIcons(level) {
+export function qqLevelIcons(level: number) {
     const result = {
         crown: 0,  // 皇冠
         sun: 0,    // 太阳
@@ -560,20 +560,11 @@ export function qqLevelIcons(level) {
  * @param level QQ 等级
  * @returns 表情字符串
  */
-export function qqLevelToEmoji(level) {
+export function qqLevelToEmoji(level: number) {
     const rawLevel = level
     if (level <= 0) return level
 
-    const crown = Math.floor(level / 64);
-    level %= 64;
-
-    const sun = Math.floor(level / 16);
-    level %= 16;
-
-    const moon = Math.floor(level / 4);
-    level %= 4;
-
-    const star = level;
+    const { crown, sun, moon, star } = qqLevelIcons(level)
 
     return '👑'.repeat(crown) + '☀️'.repeat(sun) + '🌙'.repeat(moon) + '⭐️'.repeat(star) + '（' + rawLevel + '）';
 }
@@ -698,31 +689,36 @@ export function getDifferencesWithRanges(a: string, b: string) {
     return diffs;
 }
 
-/**
- * lgr专用发送消息，懒得写了，不做通用适配，胡乱应付下吧
- * @param msg 消息内容
- */
-function lgrSendMsg(id: string, msg: any, type: string, cb: string) {
-    if (msg[0].type === 'node') {
-        const sendMsgs: Array<{ type: string, data: Record<string, unknown> }> = []
-        msg.forEach((item) => {
-            const msg = {
-                type: item.type,
-                data: {
-                    user_id: item.data.user_id.toString(),
-                    nickname: item.data.nickname,
-                    content: item.data.content.map((item) => {
-                        const copy = { ...item }
-                        delete copy.type
-                        return {
-                            type: item.type,
-                            data: { ...copy }
-                        }
-                    }),
-                },
-            }
-            sendMsgs.push(msg)
-        })
+interface LgrNode {
+    type: 'node'
+    data: {
+        user_id: number | string
+        nickname?: string
+        content: Array<{ type: string } & Record<string, unknown>>
+    }
+}
+
+function isLgrNode(item: unknown): item is LgrNode {
+    if (!item || typeof item !== 'object' || !('type' in item) || item.type !== 'node' || !('data' in item)) return false
+    const { data } = item
+    return !!data && typeof data === 'object'
+        && 'user_id' in data && (typeof data.user_id === 'number' || typeof data.user_id === 'string')
+        && (!('nickname' in data) || typeof data.nickname === 'string')
+        && 'content' in data && Array.isArray(data.content)
+        && data.content.every((part: unknown) => !!part && typeof part === 'object' && 'type' in part && typeof part.type === 'string')
+}
+
+// Lagrange 的转发节点需要将嵌套消息段重新封装为 OneBot 格式。
+function lgrSendMsg(id: string, msg: string | unknown[], type: string, cb: string) {
+    if (Array.isArray(msg) && msg.length && msg.every(isLgrNode)) {
+        const sendMsgs = msg.map(({ type, data }) => ({
+            type,
+            data: {
+                user_id: String(data.user_id),
+                nickname: data.nickname,
+                content: data.content.map(({ type, ...data }) => ({ type, data })),
+            },
+        }))
         if (type === 'group') {
             Connector.send(
                 'send_group_forward_msg',

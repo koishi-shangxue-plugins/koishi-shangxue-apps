@@ -57,6 +57,9 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
     Schema.object({
         fastmakemode: Schema.boolean().default(true).description("快速制作模式<br>开启后仅需输入【什么什么思维】<br>不然要输入完整的文本内容哦"),
         Watermarkposition: Schema.tuple([Number, Number]).default([10, 20]).description("用于调整水滴位置<br>分别代表【水滴】的top位置和right位置"),
@@ -72,15 +75,15 @@ export const Config = Schema.intersect([
     }).description('进阶设置'),
 
     Schema.object({
-        loggerinfo: Schema.boolean().default(false).description("日志调试模式"),
+        debugLogging: Schema.boolean().default(false).description("日志调试模式"),
     }).description('调试设置'),
 ]);
 
 export type PluginConfig = ReturnType<typeof Config>;
 
 export async function apply(ctx: Context, config: PluginConfig) {
-    const log = (message) => {
-        if (config.loggerinfo) {
+    const log = (message: string) => {
+        if (config.debugLogging) {
             ctx.logger.info(message);
         }
     };

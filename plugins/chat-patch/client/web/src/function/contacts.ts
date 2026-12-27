@@ -270,7 +270,7 @@ async function fetchGroupProfiles(
     const guildId = getString(rawObj.guild_id) || getString(rawObj.guildId) || id
     const channelId = getString(rawObj.channel_id) || getString(rawObj.channelId) || id
     const channelData = await withTimeout(
-      request('channel.get', { channel_id: channelId, guild_id: guildId }, active).catch(() => null),
+      request('channel.get', { channel_id: channelId, guild_id: guildId }, active).catch((): null => null),
       5000,
     )
     const item = applyGroupIdentity(raw, channelData ?? {}, active.platform)
@@ -390,7 +390,7 @@ async function fetchFriendProfiles(
     if (!userGetBlocked) {
       try {
         data = await withTimeout(
-          request('user.get', { user_id: id }, active).catch(() => null),
+          request('user.get', { user_id: id }, active).catch((): null => null),
           5000,
         ) ?? {}
       } catch (error: unknown) {
@@ -624,7 +624,7 @@ export async function loadGroupMembersFromCache(groupId: string) {
           },
         }],
         append: true,
-      }).catch(() => undefined)
+      }).catch((): undefined => undefined)
     }
     const needsIdentity = (member: typeof mapped[number]) => {
       const usableName = (value: string) => Boolean(value)
@@ -642,7 +642,7 @@ export async function loadGroupMembersFromCache(groupId: string) {
           type: 'user',
           id: member.user_id,
           guildId: groupId,
-        }).catch(() => null)
+        }).catch((): null => null)
         const root = getObject(info)
         const name = getString(root.name) || getString(root.nickname) || getString(root.nick) || getString(root.username)
         const avatar = hasUsableAvatar(root.avatar) ? getString(root.avatar) : ''
@@ -667,7 +667,7 @@ export async function loadGroupMembersFromCache(groupId: string) {
               raw: root,
             }],
             append: true,
-          }).catch(() => undefined)
+          }).catch((): undefined => undefined)
         }
       }))
     dispatch({ retcode: 0, data: mapped }, 'getGroupMemberList')

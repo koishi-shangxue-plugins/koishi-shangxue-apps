@@ -33,17 +33,23 @@ export function closeTooltip(id: string) {
     }
 }
 
-type IUser = any
+export interface TooltipUser {
+    user_id: string | number
+    avatar?: string
+    nickname?: string
+    card?: string
+    name?: string
+}
 
-type VUserTooltipBinding = IUser | number | (() => IUser | number)
+export type VUserTooltipBinding = TooltipUser | number | (() => TooltipUser | number)
 
 export const vUserTooltip: ObjectDirective<HTMLElement, VUserTooltipBinding> = {
     mounted(el: HTMLElement, binding: DirectiveBinding<VUserTooltipBinding>) {
-        (vTooltip as any).mounted(el, {
-            value: { comp: markRaw(UserInfoTooltip), props: { user: binding.value } }
+        vTooltip.mounted(el, {
+            value: { comp: markRaw(UserInfoTooltip), props: { user: binding.value }, model: undefined }
         })
     },
     unmounted(el: HTMLElement) {
-        (vTooltip as any).unmounted(el)
+        vTooltip.unmounted(el)
     }
 }

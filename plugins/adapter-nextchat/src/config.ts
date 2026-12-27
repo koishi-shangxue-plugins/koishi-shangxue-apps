@@ -71,6 +71,11 @@ const defaultAutoReplyKeywords =
   ]
 
 export const ConfigSchema: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerInfo: Schema.boolean(), verboseLogging: Schema.boolean() }),
+    (data): { verboseLogging?: boolean } => data.verboseLogging == null && data.loggerInfo != null ? { verboseLogging: data.loggerInfo } : {}, true).hidden(),
+  Schema.transform(Schema.object({ loggerDebug: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerDebug != null ? { debugLogging: data.loggerDebug } : {}, true).hidden(),
   Schema.object({
     path: Schema.string().default('/nextchat/v1/chat/completions').description('API 路径').role('link'),
     APIkey: Schema.array(Schema.object({
@@ -103,7 +108,7 @@ export const ConfigSchema: Schema<Config> = Schema.intersect([
   }).description('客户端自动请求过滤'),
 
   Schema.object({
-    loggerInfo: Schema.boolean().default(false).description('启用详细日志输出'),
-    loggerDebug: Schema.boolean().default(false).description('启用调试日志模式（包含请求详情）').experimental(),
+    verboseLogging: Schema.boolean().default(false).description('启用详细日志输出'),
+    debugLogging: Schema.boolean().default(false).description('启用调试日志模式（包含请求详情）').experimental(),
   }).description('调试选项'),
 ]);

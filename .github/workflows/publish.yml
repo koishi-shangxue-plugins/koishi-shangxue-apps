@@ -3,11 +3,13 @@ name: Publish to npm
 on:
   push:
     branches: [main]
-    paths: ['plugins/*/package.json']
+    paths: ['plugins/**', 'tsconfig.json', 'package.json', '.github/workflows/publish.yml']
+  pull_request:
+    paths: ['plugins/**', 'tsconfig.json', 'package.json', '.github/workflows/publish.yml']
   workflow_dispatch:
     inputs:
       package:
-        description: Exact npm package name to retry
+        description: Exact npm package names to retry, separated by commas or spaces
         required: true
         type: string
 
@@ -15,6 +17,72 @@ permissions:
   contents: read
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package.json
+            plugins/*/package.json
+      - name: Check repository files and project references
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          node <<'NODE'
+          const { execFileSync } = require('node:child_process')
+          const { readFileSync } = require('node:fs')
+          const git = (...args) => execFileSync('git', args, { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 })
+          const files = git('ls-files', '-z').split('\0')
+          const projects = files.filter(p => /^plugins\/[^/]+\/package\.json$/.test(p)).map(p => './' + p.slice(0, -13))
+          const refs = JSON.parse(readFileSync('tsconfig.json')).references.map(r => r.path)
+          if (projects.sort().join() !== refs.sort().join()) throw Error('请同步根 tsconfig.json 的插件引用')
+          for (const file of files) {
+            if (/(^|\/)(package-lock\.json|[^/]*\.tsbuildinfo)$/.test(file)) throw Error('不应跟踪 ' + file)
+          }
+          const base = process.env.BASE
+          if (!base || /^0+$/.test(base)) process.exit(0)
+          const added = git('diff', '--diff-filter=A', '--name-only', base, 'HEAD', '--').split('\n')
+          for (const p of added) {
+            if (/(交付|验收报告|delivery[-_ ]?report).*\.md$/i.test(p)) throw Error('不应提交交付文档 ' + p)
+          }
+          const diff = git('diff', '-U0', base, 'HEAD', '--', '*.ts', '*.tsx', '*.vue')
+          for (const line of diff.split('\n')) {
+            if (/^\+.*(?:\bas\s+any\b|@ts-(?:ignore|nocheck)\b)/.test(line)) throw Error('新增了类型绕过标记')
+          }
+          NODE
+      - name: Install workspace and Koishi service types
+        run: |
+          npm install --no-save --package-lock=false --ignore-scripts --legacy-peer-deps --no-audit --no-fund \
+            typescript@5.9.3 @types/node@24 @types/ws@8 @types/koa@2 @types/koa__router@8 @types/qrcode@1 @types/uuid@9 \
+            koishi@4.18.11 @koishijs/console@5.30.11 @koishijs/plugin-console@5.30.11 @koishijs/plugin-server@3.2.9 \
+            @koishijs/plugin-server-satori@2.9.1 @koishijs/plugin-http@0.6.3 @koishijs/assets@1.1.2 @koishijs/plugin-market@2.11.11 \
+            @koishijs/plugin-notifier@1.2.1 @vue/reactivity@3.5.42 koishi-plugin-puppeteer@3.9.0 koishi-plugin-booru@1.4.0 \
+            koishi-plugin-monetary@0.1.3 koishi-plugin-cron@3.1.0 koishi-plugin-canvas@0.2.2 koishi-plugin-ffmpeg@1.1.0 \
+            koishi-plugin-glyph@3.0.7 koishi-plugin-adapter-bilibili-dm@2.8.6
+      - name: Type check all plugins
+        run: |
+          npx tsc -b --noEmit
+      - name: Prepare declarations for publishing
+        if: github.ref == 'refs/heads/main'
+        run: |
+          npx tsc -b --emitDeclarationOnly
+          find plugins -path 'plugins/*/lib/*.d.ts' ! -path '*/node_modules/*' -print0 | tar -czf "$RUNNER_TEMP/declarations.tgz" --null -T -
+      - uses: actions/upload-artifact@v4
+        if: github.ref == 'refs/heads/main'
+        with:
+          name: plugin-declarations
+          path: ${{ runner.temp }}/declarations.tgz
+          retention-days: 1
+          overwrite: true
+
   plan:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
@@ -36,27 +104,41 @@ jobs:
           const { BEFORE, RETRY, GITHUB_OUTPUT } = process.env
           const git = (...args) => execFileSync('git', args, { encoding: 'utf8' })
           const packages = []
+          const retry = new Set((RETRY || '').split(/[,\s]+/).filter(Boolean))
+          if (RETRY && !retry.size) throw Error('请填写需要重试的包名')
+          const candidates = []
           for (const path of git('ls-files', '--', 'plugins/*/package.json').trim().split('\n')) {
             if (!/^plugins\/[a-zA-Z0-9_-]+\/package\.json$/.test(path)) continue
             const { name, version, private: internal } = JSON.parse(readFileSync(path))
             if (internal || ["koishi-plugin-ademo", "koishi-plugin-auto-config-on-install", "koishi-plugin-beta-dxl-bert-vits", "koishi-plugin-quiz-master", "koishi-plugin-testplugin", "koishi-plugin-ba-plugin"].includes(name)) continue
             if (RETRY) {
-              if (name !== RETRY) continue
+              if (!retry.delete(name)) continue
             } else {
-              if (!BEFORE || !git('ls-tree', BEFORE, '--', path)) continue
+              if (!BEFORE || /^0+$/.test(BEFORE) || !git('ls-tree', BEFORE, '--', path)) continue
               if (JSON.parse(git('show', BEFORE + ':' + path)).version === version) continue
             }
-            const response = await fetch('https://registry.npmjs.org/' + encodeURIComponent(name) + '/' + encodeURIComponent(version))
-            if (response.ok) continue
-            if (response.status !== 404) throw Error(name + ': registry HTTP ' + response.status)
-            packages.push({ dir: path.slice(0, -13) || '.', name, version })
+            candidates.push({ dir: path.slice(0, -13), name, version })
+          }
+          if (retry.size) throw Error('未知或不允许发布的包：' + [...retry].join(', '))
+          // 分批查询，只有明确的 404 才允许发布
+          for (let i = 0; i < candidates.length; i += 6) {
+            const batch = await Promise.all(candidates.slice(i, i + 6).map(async item => {
+              const { name, version } = item
+              const url = 'https://registry.npmjs.org/' + encodeURIComponent(name) + '/' + encodeURIComponent(version)
+              const response = await fetch(url, { signal: AbortSignal.timeout(15000) })
+              await response.body?.cancel()
+              if (response.ok) return
+              if (response.status !== 404) throw Error(name + ': registry HTTP ' + response.status)
+              return item
+            }))
+            packages.push(...batch.filter(Boolean))
           }
           console.log(packages)
           appendFileSync(GITHUB_OUTPUT, 'packages=' + JSON.stringify(packages) + '\n')
           NODE
 
   build:
-    needs: plan
+    needs: [check, plan]
     if: needs.plan.outputs.packages != '[]'
     strategy:
       fail-fast: false
@@ -75,16 +157,29 @@ jobs:
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          package-manager-cache: false
-      - name: Build plugin
+          cache: npm
+          cache-dependency-path: |
+            ${{ matrix.item.dir }}/package.json
+            ${{ matrix.item.dir }}/client/web/package.json
+      - name: Install build tools
         run: |
           if [ -f client/entry.ts ] && [ ! -e client/index.ts ]; then
             cp client/entry.ts client/index.ts
           fi
           npm install --workspaces=false --no-save --package-lock=false --ignore-scripts --legacy-peer-deps --no-audit --no-fund typescript@5.9.3 esbuild@0.25.12 dumble@0.2.3 yml-register@1.2.5 @types/node@24 koishi@4.18.11 $(if [ -f client/index.ts ]; then echo @koishijs/client@5.30.11 vue@3.5.30; fi)
-          node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$RUNNER_TEMP/build.tsbuildinfo" --noCheck --declaration --emitDeclarationOnly
+      - uses: actions/download-artifact@v5
+        with:
+          name: plugin-declarations
+          path: ${{ runner.temp }}
+      - name: Build plugin
+        env:
+          PLUGIN: ${{ matrix.item.dir }}
+        run: |
+          tar -xzf "$RUNNER_TEMP/declarations.tgz" -C "$GITHUB_WORKSPACE" --wildcards "$PLUGIN/lib/*"
           node_modules/.bin/dumble
-          if [ -f src/bundle.json ]; then cp src/bundle.json lib/bundle.json; fi
+          for file in src/bundle.json src/languageMap.json; do
+            if [ -f "$file" ]; then cp "$file" lib/; fi
+          done
           # chat-onebot ships a separately built Stapxs client. Keep its verified release assets.
           if [ "$(node -p "require('./package.json').name")" = koishi-plugin-chat-onebot ]; then
             curl -fsSL --retry 3 "https://registry.npmjs.org/koishi-plugin-chat-onebot/-/koishi-plugin-chat-onebot-4.5.1.tgz" -o "$RUNNER_TEMP/stapxs.tgz"
@@ -93,6 +188,7 @@ jobs:
           fi
           if [ -f client/web/package.json ]; then
             npm --prefix client/web install --no-audit --no-fund --ignore-scripts --legacy-peer-deps
+            npm --prefix client/web run typecheck --if-present
             npm --prefix client/web run build
           fi
           if [ -f client/index.ts ]; then
@@ -109,14 +205,22 @@ jobs:
           const paths = new Set(pack.files.map(f => f.path))
           const required = [pkg.main, pkg.types || pkg.typings]
           if (pkg.name === 'koishi-plugin-chat-onebot') required.push('Stapxs-QQ-Lite/dist/index.html')
-          if (pkg.name === 'koishi-plugin-storeluna') required.push('lib/bundle.json')
+          for (const resource of ['bundle.json', 'languageMap.json']) {
+            if (fs.existsSync('src/' + resource)) required.push('lib/' + resource)
+          }
+          for (const dir of ['data', 'templates', 'html', 'src/templates']) {
+            if (!fs.existsSync(dir)) continue
+            for (const entry of fs.readdirSync(dir, { recursive: true })) {
+              if (/\.html$/.test(entry)) required.push(dir + '/' + entry)
+            }
+          }
           if (fs.existsSync('client/web/package.json')) required.push('client/web/dist/index.html')
           if (fs.existsSync('client/index.ts')) required.push('dist/index.js')
           for (const file of required.filter(Boolean)) {
             if (!paths.has(file.replace(/^\.\//, ''))) throw Error('Missing ' + file)
           }
           for (const path of paths) {
-            if (/(^|\/)(\.env($|\.)|\.npmrc$|node_modules\/|.*\.pem$)/.test(path)) throw Error('Unexpected file: ' + path)
+            if (/(^|\/)(\.env($|\.)|\.npmrc$|node_modules\/|.*\.pem$|.*\.tsbuildinfo$|package-lock\.json$)/.test(path)) throw Error('Unexpected file: ' + path)
           }
           fs.renameSync(dir + '/' + pack.filename, dir + '/plugin.tgz')
           NODE
@@ -129,8 +233,8 @@ jobs:
           overwrite: true
 
   publish:
-    needs: [plan, build]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.packages != '[]' }}
+    needs: [check, plan, build]
+    if: ${{ !cancelled() && needs.check.result == 'success' && needs.plan.result == 'success' && needs.plan.outputs.packages != '[]' }}
     permissions:
       contents: read
       id-token: write

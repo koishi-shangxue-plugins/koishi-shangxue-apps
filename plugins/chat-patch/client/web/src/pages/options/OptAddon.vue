@@ -110,11 +110,11 @@
 
     const cards = extraOptionCards
 
-    function getItemValue(item: ExtraOptionItem): any {
+    function getItemValue(item: ExtraOptionItem): unknown {
         const key = item.optionKey
         if (key && settingsStore.sysConfig &&
             Object.prototype.hasOwnProperty.call(settingsStore.sysConfig, key)) {
-            return (settingsStore.sysConfig as any)[key]
+            return settingsStore.sysConfig[key]
         }
         return item.defaultValue
     }

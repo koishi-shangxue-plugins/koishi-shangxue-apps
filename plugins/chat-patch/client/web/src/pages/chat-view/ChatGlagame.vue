@@ -77,8 +77,8 @@ const onChating = ref(false)
 const dataList = ref<string[]>([])
 const chatHistory = ref('')
 
-const sessionMessageList = ref<{[key: number]: { role: 'user' | 'assistant' | 'system', content: string }[] }>({})
-const sessionTokenUsage = ref<{[key: number]: number}>({})
+const sessionMessageList = ref<{[key: string]: { role: 'user' | 'assistant' | 'system', content: string }[] }>({})
+const sessionTokenUsage = ref<{[key: string]: number}>({})
 
 function getCurrentMessages() {
     const chatId = chatStore.chatInfo.show.id
@@ -196,6 +196,14 @@ async function compactMessagesIfNeeded(messages: { role: 'user' | 'assistant' | 
     }
 }
 
+function streamErrorMessage(error: unknown): string {
+    if (typeof error === 'string') return error
+    if (error && typeof error === 'object' && 'message' in error && typeof error.message === 'string') {
+        return error.message
+    }
+    return JSON.stringify(error) ?? String(error)
+}
+
 async function summarizeMessages(messages: { role: 'user' | 'assistant' | 'system', content: string }[]) {
     const openaiCompatible = createOpenAICompatible({
         name: 'glagame summarize: ' + chatStore.chatInfo.show.name,
@@ -216,22 +224,17 @@ async function summarizeMessages(messages: { role: 'user' | 'assistant' | 'syste
     const response = streamText({
         model: openaiCompatible(get('openai_model') || 'gpt-4o'),
         messages: summaryMessages,
-    } as any)
+    })
 
     let fullResponse = ''
     let jsonErrorMessage = ''
 
-    for await (const part of response.fullStream as any) {
-        const curPart = part as any
-        if (curPart?.text) {
+    for await (const curPart of response.fullStream) {
+        if (curPart.type === 'text-delta' || curPart.type === 'reasoning-delta') {
             fullResponse += curPart.text
         }
-        if (!jsonErrorMessage && curPart?.error) {
-            if (typeof curPart.error === 'string') {
-                jsonErrorMessage = curPart.error
-            } else {
-                jsonErrorMessage = curPart.error?.message || JSON.stringify(curPart.error)
-            }
+        if (!jsonErrorMessage && 'error' in curPart && curPart.error) {
+            jsonErrorMessage = streamErrorMessage(curPart.error)
         }
     }
 
@@ -240,11 +243,7 @@ async function summarizeMessages(messages: { role: 'user' | 'assistant' | 'syste
         try {
             const jsonData = JSON.parse(responseText)
             if (jsonData?.error) {
-                if (typeof jsonData.error === 'string') {
-                    jsonErrorMessage = jsonData.error
-                } else {
-                    jsonErrorMessage = jsonData.error?.message || JSON.stringify(jsonData.error)
-                }
+                jsonErrorMessage = streamErrorMessage(jsonData.error)
             }
         } catch {
             // ignore JSON parse error, keep raw text
@@ -372,12 +371,11 @@ async function sendMessage() {
                     }
                 })
             }
-        } as any
+        }
 
         const response = streamText(data)
         let jsonErrorMessage = ''
-        for await (const part of response.fullStream) {
-            const curPart = part as any
+        for await (const curPart of response.fullStream) {
             if(curPart) {
                 switch(curPart.type) {
                     case 'reasoning-delta':
@@ -399,12 +397,8 @@ async function sendMessage() {
                         }
                 }
             }
-            if(!jsonErrorMessage && curPart?.error) {
-                if(typeof curPart.error === 'string') {
-                    jsonErrorMessage = curPart.error
-                } else {
-                    jsonErrorMessage = curPart.error?.message || JSON.stringify(curPart.error)
-                }
+            if(!jsonErrorMessage && 'error' in curPart && curPart.error) {
+                jsonErrorMessage = streamErrorMessage(curPart.error)
             }
         }
 
@@ -415,11 +409,7 @@ async function sendMessage() {
             try {
                 const jsonData = JSON.parse(responseText)
                 if(jsonData?.error) {
-                    if(typeof jsonData.error === 'string') {
-                        jsonErrorMessage = jsonData.error
-                    } else {
-                        jsonErrorMessage = jsonData.error?.message || JSON.stringify(jsonData.error)
-                    }
+                    jsonErrorMessage = streamErrorMessage(jsonData.error)
                 }
             } catch {
                 // do nothing, keep fullResponse as is

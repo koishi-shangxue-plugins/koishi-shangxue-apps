@@ -1,6 +1,6 @@
 import { Context, h } from 'koishi';
 
-export function registerLeaderboard(ctx: Context, config, getFontBase64: () => string, logInfo: (data: unknown) => void) {
+export function registerLeaderboard(ctx: Context, config: import('./index').PluginConfig, getFontBase64: () => string, logInfo: (data: unknown) => void) {
   ctx.command('鹿管签到/鹿榜', '查看签到排行榜', { authority: 1 })
     .alias('🦌榜')
     .action(async ({ session }) => {

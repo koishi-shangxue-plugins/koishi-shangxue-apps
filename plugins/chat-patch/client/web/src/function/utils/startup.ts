@@ -725,7 +725,7 @@ export function checkOpenTimes() {
     const guideVersion = 1
     if (guide != guideVersion.toString()) {
         // 首次打开，显示首次打开引导信息
-        const popInfo = {
+        const popInfo: (typeof uiStore.popBoxList)[number] = {
             template: markRaw(WelPan),
             allowClose: false,
             button: [],

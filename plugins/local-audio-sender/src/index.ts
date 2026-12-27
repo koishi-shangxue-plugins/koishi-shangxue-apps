@@ -31,6 +31,9 @@ filepath 处可以填入的内容有：
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ enableLogging: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.enableLogging != null ? { debugLogging: data.enableLogging } : {}, true).hidden(),
     Schema.object({
         Fcommand: Schema.string().description('父级指令').default("local-audio-sender"),
         table2: Schema.array(Schema.object({
@@ -56,7 +59,7 @@ export const Config = Schema.intersect([
     Schema.object({
         recursiveSearch: Schema.boolean().default(false).description("本地文件夹递归搜索（搜索该文件夹下的所有子文件夹）").experimental(),
         fuzzyMatch: Schema.boolean().default(true).description("本地文件夹音频文件名称模糊匹配<br>若匹配到多个结果 会随机从中选一个").experimental(),
-        enableLogging: Schema.boolean().default(false).description("日志调试模式"),
+        debugLogging: Schema.boolean().default(false).description("日志调试模式"),
     }).description('调试设置'),
 ]);
 
@@ -66,7 +69,7 @@ export type PluginConfig = ReturnType<typeof Config>;
 export function apply(ctx: Context, config: PluginConfig) {
     const getFileList = createAudioList(ctx, config.recursiveSearch);
     const loggerinfo = (message: string) => {
-        if (config.enableLogging) {
+        if (config.debugLogging) {
             ctx.logger.info(message);
         }
     };
@@ -111,7 +114,7 @@ export function apply(ctx: Context, config: PluginConfig) {
                     }
                 } catch (e) {
                     if (!ctx.scope.isActive) return;
-                    ctx.logger.warn("发送失败：" + e.stack);
+                    ctx.logger.warn("发送失败：" + (e instanceof Error ? e.stack : String(e)));
                     await session.send('发送音频文件时出现错误。');
                 }
             });

@@ -6,6 +6,11 @@ const defaultApiKeys = [
 ]
 
 export const ConfigSchema: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerInfo: Schema.boolean(), verboseLogging: Schema.boolean() }),
+    (data): { verboseLogging?: boolean } => data.verboseLogging == null && data.loggerInfo != null ? { verboseLogging: data.loggerInfo } : {}, true).hidden(),
+  Schema.transform(Schema.object({ loggerDebug: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerDebug != null ? { debugLogging: data.loggerDebug } : {}, true).hidden(),
   Schema.object({
     basePath: Schema.string()
       .default('/freeluna')
@@ -40,10 +45,10 @@ export const ConfigSchema: Schema<Config> = Schema.intersect([
     localDebug: Schema.boolean().experimental()
       .default(false)
       .description('本地调试模式：启用后从本地 public/ 目录加载提供商配置和 JS，而非远程 URL'),
-    loggerInfo: Schema.boolean().experimental()
+    verboseLogging: Schema.boolean().experimental()
       .default(false)
       .description('启用详细日志输出'),
-    loggerDebug: Schema.boolean().experimental()
+    debugLogging: Schema.boolean().experimental()
       .default(false)
       .description('启用调试日志模式（包含请求/响应详情）')
       .experimental(),

@@ -1,33 +1,34 @@
-import fs from 'node:fs'
-import path from 'node:path'
+import { readFile } from 'node:fs/promises'
 import { pathToFileURL } from 'node:url'
-import type { Context } from 'koishi'
+import type { Context, Logger } from 'koishi'
 import type { Config } from '../types'
+import { localFontPath } from '../constants'
 
-// 默认字体配置
-export const defaultFontName = '千图马克手写体lite'
-export const localFontPath = path.join(__dirname, './../data/千图马克手写体lite.ttf')
+const defaultFontName = '千图马克手写体lite'
+const fonts = new WeakMap<Context, () => Promise<string>>()
 
-// 本地字体 Base64 缓存
-let cachedFontBase64: string | null = null
+export async function initializeFont(ctx: Context, logger: Logger) {
+  const controller = new AbortController()
+  let pending: Promise<string> | undefined
+  // 首次使用时异步加载，复用整个字体 URL，失败后可重试。
+  fonts.set(ctx, () => pending ??= readFile(localFontPath, {
+    encoding: 'base64', signal: controller.signal,
+  }).then(data => 'data:font/ttf;base64,' + data).catch(error => {
+    pending = undefined
+    throw error
+  }))
+  ctx.on('dispose', () => {
+    controller.abort()
+    fonts.delete(ctx)
+    pending = undefined
+  })
 
-/**
- * 初始化字体加载：始终以内置字体名注册内置字体到 glyph，
- * 避免将内置字体文件错误注册到用户配置的自定义字体名下。
- */
-export async function initializeFont(ctx: Context) {
-  if (ctx.glyph) {
-    // 只注册内置字体本身，不使用用户配置的 font 名称
-    const fontFileUrl = pathToFileURL(localFontPath).href
-    const fontExists = await ctx.glyph.checkFont(defaultFontName, fontFileUrl)
-
-    if (fontExists) {
-      ctx.logger.info(`内置字体已通过 glyph 服务加载: ${defaultFontName}`)
-    } else {
-      ctx.logger.warn(`内置字体加载到 glyph 服务失败: ${defaultFontName}`)
-    }
-  } else {
-    ctx.logger.info('未检测到 glyph 服务，将使用本地字体文件')
+  if (!ctx.glyph) return
+  try {
+    const loaded = await ctx.glyph.checkFont(defaultFontName, pathToFileURL(localFontPath).href)
+    if (!loaded && !controller.signal.aborted) logger.warn('内置字体注册失败，将使用本地字体')
+  } catch (error) {
+    if (!controller.signal.aborted) logger.warn('加载 glyph 字体失败，将使用本地字体', error)
   }
 }
 
@@ -42,45 +43,17 @@ export function getFontFormatFromDataUrl(dataUrl: string): string {
   return 'truetype' // 默认 TTF
 }
 
-/**
- * 获取字体 Data URL
- * 优先使用 glyph 服务，否则使用本地字体
- */
-export async function getFontDataUrl(
-  ctx: Context,
-  config: Config,
-  logInfo: (...args: any[]) => void
-): Promise<{ fontDataUrl: string; selectedFont: string }> {
-  let fontDataUrl: string | null = null
-  let selectedFont = defaultFontName
-
+export async function getFontDataUrl(ctx: Context, config: Config, logInfo: (...args: unknown[]) => void) {
+  const local = fonts.get(ctx)
+  if (!local) throw new Error('运势字体服务已停止')
   if (ctx.glyph) {
-    // 使用 glyph 服务获取字体
-    selectedFont = config.HTML_setting.font || defaultFontName
-    fontDataUrl = ctx.glyph.getFontDataUrl(selectedFont)
-    if (!fontDataUrl) {
-      ctx.logger.warn(`未在 glyph 服务中找到字体: ${selectedFont}，将使用本地字体`)
-    } else {
-      logInfo(`使用 glyph 字体: ${selectedFont}`)
+    const selectedFont = config.HTML_setting.font || defaultFontName
+    const fontDataUrl = ctx.glyph.getFontDataUrl(selectedFont)
+    if (fontDataUrl) {
+      logInfo('使用 glyph 字体', selectedFont)
+      return { fontDataUrl, selectedFont }
     }
   }
-
-  // 如果 glyph 服务不可用或未找到字体，使用本地字体
-  if (!fontDataUrl) {
-    if (!cachedFontBase64) {
-      cachedFontBase64 = await getFontBase64(localFontPath)
-    }
-    fontDataUrl = `data:font/ttf;base64,${cachedFontBase64}`
-    logInfo(`使用本地字体: ${defaultFontName}`)
-  }
-
-  return { fontDataUrl, selectedFont }
-}
-
-/**
- * 读取 TTF 字体文件并转换为 Base64 编码
- */
-export async function getFontBase64(fontPath: fs.PathOrFileDescriptor): Promise<string> {
-  const fontBuffer = fs.readFileSync(fontPath)
-  return fontBuffer.toString('base64')
+  logInfo('使用本地字体', defaultFontName)
+  return { fontDataUrl: await local(), selectedFont: defaultFontName }
 }

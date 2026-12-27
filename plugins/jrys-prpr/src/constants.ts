@@ -39,6 +39,9 @@ export const usage = `
 </html>
 `
 
+// 从入口同级目录定位资源，兼容源码热重载与打包运行。
+export const localFontPath = path.resolve(__dirname, '../data/千图马克手写体lite.ttf')
+
 // 默认背景图路径
 export const getDefaultBackgroundPaths = () => [
   path.join(__dirname, './../data/backgroundFolder/miao.jpg'),

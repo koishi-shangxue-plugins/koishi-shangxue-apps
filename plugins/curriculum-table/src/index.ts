@@ -38,7 +38,7 @@ declare module 'koishi' {
 }
 
 export function apply(ctx: Context, config: CurriculumTableConfig): void {
-  const logger = createPluginLogger(ctx, config.enableDebugLogging)
+  const logger = createPluginLogger(ctx, config.debugLogging)
   const database = new CurriculumDatabase(ctx)
   database.initialize()
 
@@ -48,7 +48,7 @@ export function apply(ctx: Context, config: CurriculumTableConfig): void {
     screenshotQuality: config.screenshotQuality,
     footerText: config.footerText,
     glyphFontFamily: config.glyphFontFamily,
-    enableDebugLogging: config.enableDebugLogging,
+    debugLogging: config.debugLogging,
     hideFinishedCourses: config.hideFinishedCourses,
   }
   const scheduler = new PushScheduler(

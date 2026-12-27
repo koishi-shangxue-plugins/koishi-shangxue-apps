@@ -261,7 +261,7 @@ function groupChannelId(): string {
 }
 
 // Reactive state
-const number_cache = ref<any[]>([])
+const number_cache = ref<MemberLike[]>([])
 const memberSearch = ref('')
 const showUserConfig = ref<any>({})
 const showUserConfigRaw = ref<any>({})
@@ -561,14 +561,14 @@ function searchList(event?: Event) {
     }
     const keyword = memberSearch.value.trim()
     if (!keyword) {
-        number_cache.value = [] as any[]
+        number_cache.value = []
         return
     }
     const lower = keyword.toLowerCase()
     const source = Array.isArray(props.chat.info.group_members)
         ? props.chat.info.group_members
         : []
-    number_cache.value = toRaw(source).filter((item: any) => {
+    number_cache.value = toRaw(source).filter((item: MemberLike) => {
         const name = memberName(item).toLowerCase()
         const id = memberId(item)
         return name.includes(lower) || id.includes(keyword) || id.toLowerCase().includes(lower)

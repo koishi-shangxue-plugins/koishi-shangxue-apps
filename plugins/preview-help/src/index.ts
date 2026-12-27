@@ -1,5 +1,6 @@
 import type { } from 'koishi-plugin-puppeteer'
 import type { } from '@koishijs/plugin-server'
+import type {} from '@koishijs/plugin-help'
 import { Context, Schema, Logger, h, Command, Session } from 'koishi'
 import path from 'node:path'
 import { readFile, writeFile, mkdir, readdir, unlink, stat, rename } from 'node:fs/promises'

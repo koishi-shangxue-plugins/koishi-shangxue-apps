@@ -151,7 +151,7 @@ async function deliver(
           // 开始和切换都展示当前游戏；结束可能涉及不同游戏，按旧游戏复用图片。
           const imageKey = current || last.game;
           if (!images.has(imageKey)) {
-            images.set(imageKey, await getGameChangeImg(ctx, player, change).catch(error => {
+            images.set(imageKey, await getGameChangeImg(ctx, player, change).catch((error: unknown): undefined => {
               logger.warn("生成游戏变化图片失败，降级为文字播报:", error);
               return undefined;
             }));

@@ -19,7 +19,7 @@ export type { Config as PluginConfig } from './config'
 export function apply(ctx: Context, config: PluginConfig) {
   if (!config.enabled) return
 
-  const logger = createLogger(ctx, name, config.loggerinfo)
+  const logger = createLogger(ctx, name, config.debugLogging)
   const store = new AliasStore(ctx, logger)
 
   ctx.on('ready', async () => {

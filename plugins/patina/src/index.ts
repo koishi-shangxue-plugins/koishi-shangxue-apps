@@ -152,6 +152,9 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     enablecommand1: Schema.boolean().description("是否启用此功能").default(false),
   }).description('幻影坦克生成器'),
@@ -187,7 +190,7 @@ export const Config = Schema.intersect([
   }).description('浏览器设置'),
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description("日志调试模式"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式"),
   }).description('调试设置'),
 ]);
 
@@ -203,7 +206,7 @@ export function apply(ctx: Context, config: PatinaConfig) {
   applyCommand6(ctx, config, loggerinfo, extractImageUrl, config.browserTimeout);
 
   function loggerinfo(...args: unknown[]) {
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       ctx.logger.info.apply(ctx.logger, args);
     }
   }

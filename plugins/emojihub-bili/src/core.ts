@@ -146,7 +146,7 @@ async function getRandomImageFromFolder(
   command: string,
   ctx: Context,
   local_picture_name: string[] | null,
-) {
+): Promise<ImageResult> {
   const recursive = config.searchSubfolders ?? true;
   let files = await resourcesFor(ctx).read(folderPath, recursive, signal =>
     getAllFiles(folderPath, recursive, isImageFile, signal));
@@ -159,7 +159,7 @@ async function getRandomImageFromFolder(
   if (local_picture_name?.length > 0) {
     const keywords = local_picture_name.map(keyword => keyword.toLowerCase());
     files = files.filter((file) => {
-      let filenameToMatch;
+      let filenameToMatch: string;
       if (config.searchSubfoldersWithfilename && config.searchSubfolders) {
         filenameToMatch = getVirtualFilename(file, folderPath);
       } else {
@@ -194,7 +194,7 @@ export async function getRandomImageUrlFromFile(
   channelId: string | null,
   command: string,
   ctx: Context,
-) {
+): Promise<ImageResult> {
   let urls: string[];
   let imageUrl: string;
   try {
@@ -259,7 +259,7 @@ export async function getRandomImageUrlFromFile(
         return result ?? { imageUrl: null, isLocal: false };
       } catch (downloadError) {
         if (resources.disposed) return { imageUrl: null, isLocal: false };
-        logError(`图片下载失败：${downloadError.message}`);
+        logError(`图片下载失败：${downloadError}`);
         return { imageUrl: null, isLocal: false };
       }
     }

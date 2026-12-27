@@ -26,8 +26,8 @@ export interface Config {
   selfId?: string;
   selfname?: string;
   NextChat_host?: string;
-  loggerInfo?: boolean;
-  loggerDebug?: boolean;
+  verboseLogging?: boolean;
+  debugLogging?: boolean;
   autoReplyKeywords?: { keyword: string }[];
   autoReplyContent?: string;
 }

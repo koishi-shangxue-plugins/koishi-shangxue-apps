@@ -9,12 +9,18 @@
       "DOM.Iterable"
     ],
     "strict": false,
+    "noImplicitAny": true,
+    "noImplicitThis": true,
+    "useUnknownInCatchVariables": true,
     "jsx": "preserve",
     "skipLibCheck": true,
     "esModuleInterop": true,
     "allowSyntheticDefaultImports": true,
     "resolveJsonModule": true,
     "baseUrl": ".",
+    "paths": {
+      "vue3-bcui/packages/bc-tab": ["./src/types/bc-tab.d.ts"]
+    },
     "types": [
       "vite/client"
     ]

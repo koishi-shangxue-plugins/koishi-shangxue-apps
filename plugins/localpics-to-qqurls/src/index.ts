@@ -25,6 +25,9 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     appId: Schema.string().description('QQ官方机器人appId'),
     secret: Schema.string().description('QQ官方机器人secret'),
@@ -44,14 +47,15 @@ export const Config = Schema.intersect([
   Schema.object({
     reClear_JSON: Schema.boolean().default(false).description("对json内的每个ID内容都重新上传`关闭后仅对 没有频道URL 的上传`"),
     Clear_JSON_on_every_restart: Schema.boolean().default(false).description("每次重启都恢复默认json`会清空记录的URL哦`"),
-    consoleinfo: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
   }).description('调试设置'),
 
 ]);
 
 
 // 全局队列和处理状态
-const uploadQueue = [];
+type ImageEntry = { id: string; localURL: string; webURL: string };
+const uploadQueue: { session: import('koishi').Session; currentImage: ImageEntry }[] = [];
 let isProcessingQueue = false;
 const processedMessageIds = new Set(); // 存储已处理的 messageId
 
@@ -77,7 +81,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     const rootpath_json = path.join(rootpath, `qq_local_to_web_url.json`);
 
     function loggerinfo(message: string, message2?: unknown) {
-      if (config.consoleinfo) {
+      if (config.debugLogging) {
         if (message2) {
           logger.info(`${message} ${message2}`)
         } else {
@@ -104,7 +108,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
       return;
     }
 
-    let json_data;
+    let json_data: ImageEntry[];
     if (config.Clear_JSON_on_every_restart || !fs.existsSync(rootpath_json)) {
       // 生成新的 JSON 文件
       json_data = img_files.map((img_file, index) => ({
@@ -120,7 +124,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     }
 
     // 根据配置决定上传哪些图片
-    let imagesToUpload;
+    let imagesToUpload: ImageEntry[];
     const [startID, endID] = config.Start_End_point;
 
     if (config.reClear_JSON) {
@@ -163,7 +167,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
 
           } catch (error) {
             retries++;
-            logger.error(`转换失败 文件名: ${path.basename(currentImage.localURL)} 错误信息: ${error.message} 尝试次数: ${retries}`);
+            logger.error(`转换失败 文件名: ${path.basename(currentImage.localURL)} 错误信息: ${error instanceof Error ? error.message : String(error)} 尝试次数: ${retries}`);
             if (retries >= maxRetries) {
               logger.error(`已达到最大重试次数，跳过 文件名: ${path.basename(currentImage.localURL)}`);
             }
@@ -195,12 +199,12 @@ export async function apply(ctx: Context, config: PluginConfig) {
     });
 
 
-    async function uploadImageToChannel(data) {
+    async function uploadImageToChannel(data: string | Buffer) {
       const appId = config.appId;
       const secret = config.secret;
       const channelId = config.QQchannelId;
 
-      async function refreshToken(bot) {
+      async function refreshToken(bot: { appId: string; secret: string; token?: string }) {
         const { access_token: accessToken, expires_in: expiresIn } = await ctx.http.post('https://bots.qq.com/app/getAppAccessToken', {
           appId: bot.appId,
           clientSecret: bot.secret
@@ -220,14 +224,13 @@ export async function apply(ctx: Context, config: PluginConfig) {
         if (new URL(data).protocol === 'file:') {
           data = await promises.readFile(url.fileURLToPath(data));
         } else {
-          data = await ctx.http.get(data, { responseType: 'arraybuffer' });
-          data = Buffer.from(data);
+          data = Buffer.from(await ctx.http.get<ArrayBuffer>(data, { responseType: 'arraybuffer' }));
         }
       }
 
       const payload = new FormData();
       payload.append('msg_id', '0');
-      payload.append('file_image', new Blob([data], { type: 'image/png' }), 'image.jpg');
+      payload.append('file_image', new Blob([new Uint8Array(data)], { type: 'image/png' }), 'image.jpg');
 
       await ctx.http.post(`https://api.sgroup.qq.com/channels/${bot.channelId}/messages`, payload, {
         headers: {

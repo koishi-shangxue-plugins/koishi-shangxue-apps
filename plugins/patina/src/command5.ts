@@ -184,7 +184,7 @@ export function applyCommand5(ctx: Context, config: Command5Config, loggerinfo: 
         }
       } catch (error) {
         ctx.logger.error('处理图片时出错:', error);
-        return `处理图片时出错: ${error.message}`;
+        return `处理图片时出错: ${error instanceof Error ? error.message : String(error)}`;
       } finally {
         await rm(tempDir, { recursive: true, force: true });
       }

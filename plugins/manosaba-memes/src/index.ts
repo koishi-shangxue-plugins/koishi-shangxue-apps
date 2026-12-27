@@ -60,7 +60,7 @@ export function apply(ctx: Context & { basedata: FontService }, config: Config) 
     };
 
     // 魔法角色映射
-    const magicMap = {
+    const magicMap: Record<string, string> = {
       '梅露露': 'magic_chiyusaisei',
       '诺亚': 'magic_ekitaisousa',
       '汉娜': 'magic_fuyuu',
@@ -166,7 +166,7 @@ export function apply(ctx: Context & { basedata: FontService }, config: Config) 
         }
 
         // 基础陈述类型映射
-        const statementMap = { '赞同': 'agreement', '疑问': 'doubt', '伪证': 'perjury', '反驳': 'refutation' };
+        const statementMap: Record<string, string> = { '赞同': 'agreement', '疑问': 'doubt', '伪证': 'perjury', '反驳': 'refutation' };
 
         // 解析选项，源于指令的主要参数 text，同时支持全角/半角分号和冒号
         const parsedOptions = text.split(/[;；]/).map(opt => {

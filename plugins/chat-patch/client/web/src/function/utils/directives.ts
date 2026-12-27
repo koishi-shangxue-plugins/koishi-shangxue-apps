@@ -112,8 +112,8 @@ function createVMenu(): Directive<HTMLElement, (event: MenuEventData) => void> {
                 menuTouchEnd(event)
                 activeMenu = false
                 // 快速点击则触发点击事件
-                if (Date.now() - touchStartTime < 200)
-                    event.target?.['click']?.()
+                if (Date.now() - touchStartTime < 200 && event.target instanceof HTMLElement)
+                    event.target.click()
             }, options)
             el.addEventListener('pointerdown', (event) => {
                 recordPointerType(event, true)
@@ -357,7 +357,7 @@ function createVMove<T extends HTMLElement>(): Directive<T, VMoveOptions<T>> {
                 return el.getBoundingClientRect().width * option.value / 100
             }
             const getLimit = (type: 'left' | 'right') => {
-                const option: { type: 'px' | '%', value: number } = options?.[type + 'Limit']
+                const option = type === 'left' ? options?.leftLimit : options?.rightLimit
                 if (!option) return 0
                 return getPxValue(option)
             }
@@ -659,13 +659,14 @@ function resolveBinding<T extends Component>(binding: VTooltipBinding<T>, eventD
  * }" />
  */
 export const vTooltip = {
-    mounted<T extends Component>(el: HTMLElement, binding: DirectiveBinding<VTooltipBinding<T>> & { modifiers: { debug?: boolean } }) {
+    mounted<T extends Component>(el: HTMLElement, binding: { value: VTooltipBinding<T>; modifiers?: { debug?: boolean } }) {
         const controller = new AbortController()
         const options = { signal: controller.signal }
         vLongHover.mounted(el)
         tooltipBindings.set(el, controller)
 
         let tooltip: TooltipController | undefined
+        controller.signal.addEventListener('abort', () => tooltip?.close(), { once: true })
 
         el.addEventListener('v-long-hover', (ev: Event) => {
             const event = ev as CustomEvent<{ x: number, y: number }>

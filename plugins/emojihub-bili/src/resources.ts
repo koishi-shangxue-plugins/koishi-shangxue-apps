@@ -9,6 +9,7 @@ type Waiter = (allowed: boolean) => void;
 class SourceCache {
   users = 0;
   private entries = new Map<string, Source>();
+  private loading = new Set<Promise<string[]>>();
   private readonly controller = new AbortController();
 
   read(source: string, recursive: boolean, load: (signal: AbortSignal) => Promise<string[]>) {
@@ -28,14 +29,17 @@ class SourceCache {
     }, error => {
       if (this.entries.get(key)?.task === task) this.entries.delete(key);
       throw error;
-    });
+    }).finally(() => this.loading.delete(task));
+    this.loading.add(task);
     this.entries.set(key, { expires: Infinity, task });
     return task;
   }
 
-  close() {
+  async close() {
     this.controller.abort();
     this.entries.clear();
+    // 被索引淘汰的目录也可能仍在扫描。
+    await Promise.allSettled(this.loading);
   }
 
   sweep() {
@@ -107,7 +111,15 @@ class Resources {
 
   track(file: string, seconds: number) {
     this.temporary.add(file);
-    this.ctx.setTimeout(() => void this.remove(file), Math.max(0, seconds) * 1000);
+    this.ctx.setTimeout(async () => {
+      const removal = this.remove(file);
+      this.active.add(removal);
+      try {
+        await removal;
+      } finally {
+        this.active.delete(removal);
+      }
+    }, Math.max(0, seconds) * 1000);
   }
 
   async dispose() {
@@ -129,11 +141,13 @@ export function registerResources(ctx: Context, limit: number, report: (message:
   instances.set(ctx, instance);
   ctx.setInterval(() => cache.sweep(), 30000);
   ctx.on('dispose', () => {
+    instances.delete(ctx);
+    const cleanup = instance.dispose();
     if (--cache.users === 0) {
       shared.delete(root);
-      cache.close();
+      return Promise.all([cleanup, cache.close()]).then(() => {});
     }
-    return instance.dispose();
+    return cleanup;
   });
   return instance;
 }

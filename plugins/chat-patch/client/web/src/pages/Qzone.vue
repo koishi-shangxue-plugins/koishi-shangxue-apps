@@ -748,7 +748,8 @@
 
         const comments = [] as QzoneComment[]
         const rootCommentList = div.querySelector('.mod-comments > .comments-list > ul')
-        const rootComments = rootCommentList?.querySelectorAll(':scope > .comments-item') ?? []
+        if (!rootCommentList) return comments
+        const rootComments = rootCommentList.querySelectorAll(':scope > .comments-item')
 
         rootComments.forEach(root => {
             const commentData = {

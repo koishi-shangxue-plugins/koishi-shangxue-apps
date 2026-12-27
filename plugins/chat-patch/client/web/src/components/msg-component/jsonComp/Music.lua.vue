@@ -68,7 +68,7 @@ if (!success) {
     new Logger().error(parsedData.error, 'Card Parse Error')
 }
 
-const getType = () => {
+const getType = (): { type: 'music163' | 'default'; data?: string } => {
     switch(parsedContent.name) {
         case '网易云音乐': return {
             type: 'music163',
@@ -92,7 +92,7 @@ const sendPlay = () => {
         title: parsedContent.title,
         author: [parsedContent.desc],
         url: parsedContent.musicUrl,
-        type: typeInfo.type as any,
+        type: typeInfo.type,
         data: typeInfo.data,
         cover: parsedContent.img,
     }, 'current', true)

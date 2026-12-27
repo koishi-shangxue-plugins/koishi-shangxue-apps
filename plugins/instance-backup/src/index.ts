@@ -5,6 +5,7 @@ import type { Config as PluginConfig } from './config'
 import { createPluginLogger } from './logger'
 import { registerBackupCommand } from './commands'
 import { registerBackupScheduler } from './scheduler'
+import { getSqlite, sqliteRequirement } from './copy'
 import { createBackupRunner } from './backup'
 
 export { Config, inject, name, usage }
@@ -15,6 +16,7 @@ export function apply(ctx: Context, config: PluginConfig): void {
   const performBackup = createBackupRunner(ctx, config, logger)
 
   ctx.on('ready', () => {
+    if (!getSqlite()) logger.warn(`${sqliteRequirement}。当前 ${process.version} 仅支持普通文件备份，遇到 SQLite 将取消本次备份。`)
     if (isCommandTrigger(config.triggerMode)) {
       registerBackupCommand(ctx, performBackup)
     } else {

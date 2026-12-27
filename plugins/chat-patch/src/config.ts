@@ -6,7 +6,7 @@ export interface BlockedPlatform {
 }
 
 export interface Config {
-  loggerinfo: boolean
+  debugLogging: boolean
   basePath: string
   maxMessagesPerChannel: number
   historyPageSize: number
@@ -15,6 +15,9 @@ export interface Config {
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     basePath: Schema.string().default('/chat-patch').description('Web 聊天室挂载路径'),
     maxMessagesPerChannel: Schema.number().default(500).min(50).max(5000).step(1).description('每个频道最多保存的历史消息数'),
@@ -26,6 +29,6 @@ export const Config: Schema<Config> = Schema.intersect([
       platformName: Schema.string(),
       exactMatch: Schema.boolean().default(true),
     })).role('table').description('屏蔽消息接收的平台').default([]),
-    loggerinfo: Schema.boolean().default(false).description('调试日志开关').hidden().experimental(),
+    debugLogging: Schema.boolean().default(false).description('调试日志开关').hidden().experimental(),
   }).description('高级设置'),
 ])

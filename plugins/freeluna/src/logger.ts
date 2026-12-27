@@ -17,12 +17,12 @@ export function initLogger(ctx: Context, config: Config) {
     ctx.logger.error(message, ...args)
   }
   logInfo = (message: unknown, ...args: unknown[]) => {
-    if (config.loggerInfo) {
+    if (config.verboseLogging) {
       devLogger.info(message, ...args)
     }
   }
   logDebug = (message: unknown, ...args: unknown[]) => {
-    if (config.loggerDebug) {
+    if (config.debugLogging) {
       devLogger.info(message, ...args)
     }
   }

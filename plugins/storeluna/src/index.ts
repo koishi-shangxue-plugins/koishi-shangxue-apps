@@ -50,6 +50,11 @@ export const usage = `
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ progressinfo: Schema.boolean(), progressLogging: Schema.boolean() }),
+    (data): { progressLogging?: boolean } => data.progressLogging == null && data.progressinfo != null ? { progressLogging: data.progressinfo } : {}, true).hidden(),
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     type: Schema.union([
       Schema.const('URL').description('挂载模式（从镜像 定时获取）'),
@@ -96,8 +101,8 @@ export const Config = Schema.intersect([
   }).description("JSON输出设置"),
 
   Schema.object({
-    progressinfo: Schema.boolean().default(true).description("NPM拉取进度的日志输出"),
-    consoleinfo: Schema.boolean().default(false).description("日志调试模式"),
+    progressLogging: Schema.boolean().default(true).description("NPM拉取进度的日志输出"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式"),
   }).description("开发者设置"),
 
 ]);
@@ -117,7 +122,7 @@ interface MarketItem {
 export async function apply(ctx: Context, config: Config) {
 
   const loggerinfo = (message: string) => {
-    if (config.consoleinfo) {
+    if (config.debugLogging) {
       ctx.logger.info(message);
     }
   };
@@ -187,7 +192,7 @@ export async function apply(ctx: Context, config: Config) {
     time: new Date().toUTCString(),
     total: 0,
     version: 1,
-    objects: [],
+    objects: new Array<MarketItem>(),
   };
 
   // 同步期间跳过重叠的定时触发

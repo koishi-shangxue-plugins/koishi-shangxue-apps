@@ -12,7 +12,7 @@ export async function generateFortuneHTML(
   config: Config,
   dJson: JrysData,
   BackgroundURL_base64: string,
-  logInfo: (...args: any[]) => void,
+  logInfo: (...args: unknown[]) => void,
   now: Date,
 ): Promise<string> {
   // 获取字体 Data URL

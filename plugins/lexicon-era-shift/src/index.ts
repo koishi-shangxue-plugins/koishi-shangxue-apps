@@ -23,9 +23,14 @@ export const usage = `
 </body>
 </html>
 `;
-export const Config = Schema.object({
-    consoleinfo: Schema.boolean().description("日志调试模式").default(false),
-});
+export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
+  Schema.object({
+      debugLogging: Schema.boolean().description("日志调试模式").default(false),
+  }),
+]);
 export type PluginConfig = ReturnType<typeof Config>;
 
 export function apply(ctx: Context, Config: PluginConfig) {
@@ -36,7 +41,7 @@ export function apply(ctx: Context, Config: PluginConfig) {
         const randomIndex = Math.floor(Math.random() * lexicons.length);
         return lexicons[randomIndex];
     }
-    async function generateHandlePinyinsImage(words, paraphrase) {
+    async function generateHandlePinyinsImage(words: string, paraphrase: string) {
         const browser = ctx.puppeteer.browser;
         const context = await browser.createBrowserContext();
         try {
@@ -57,7 +62,7 @@ export function apply(ctx: Context, Config: PluginConfig) {
           htmlContent = htmlContent.replace('<!--词语的释义-->', paraphrase);
           await page.setContent(htmlContent, { waitUntil: 'load' });
           const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
-          if (Config.consoleinfo) {
+          if (Config.debugLogging) {
               logger.error(`\n词语: ${words}\n词语的释义: ${paraphrase}`);
           }
           return imageBuffer;

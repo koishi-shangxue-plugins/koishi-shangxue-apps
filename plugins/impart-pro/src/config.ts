@@ -50,7 +50,7 @@ export interface Config {
   duelCooldownTime: number;
   exerciseLossReductionRange: number[];
   exerciseRate: RateConfigItem[];
-  loggerinfo: boolean;
+  debugLogging: boolean;
   defaultLength: number[];
   exerciseWinGrowthRange: number[];
 }
@@ -116,6 +116,9 @@ export const usage = `
 
 // 插件配置的 Schema 定义
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.loggerinfo ?? false }), true).hidden(),
   Schema.object({
     commandList: Schema.object({
       command: Schema.string().default("impartpro").description("父级 指令名称"),
@@ -222,6 +225,6 @@ export const Config: Schema<Config> = Schema.intersect([
   }).description('monetary·通用货币设置'),
 
   Schema.object({
-    loggerinfo: Schema.boolean().description('debug日志输出模式').default(false),
+    debugLogging: Schema.boolean().description('debug日志输出模式').default(false),
   }).description('调试设置'),
 ]);

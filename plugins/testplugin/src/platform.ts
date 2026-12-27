@@ -11,8 +11,8 @@ export function registerPlatform(ctx: Context, command: Command, logger: Logger)
     .action(async ({ session }) => {
 
       if (!session) return;
-      // @ts-ignore
-      ctx.logger.info(session.bot.user.role);
+      const user = session.bot.user;
+      if (user && 'role' in user) ctx.logger.info('%s', user.role);
       return;
     });
 

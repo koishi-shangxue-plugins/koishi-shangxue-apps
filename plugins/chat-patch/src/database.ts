@@ -187,7 +187,7 @@ const sharedDatabases = new Map<string, SharedDatabase>()
 async function acquireSharedDatabase(filePath: string, Level: LevelConstructor): Promise<SharedDatabase> {
   let shared = sharedDatabases.get(filePath)
   if (shared?.closing) {
-    await shared.closing.catch(() => undefined)
+    await shared.closing.catch((): undefined => undefined)
     shared = sharedDatabases.get(filePath)
   }
   if (!shared) {
@@ -225,7 +225,7 @@ async function releaseSharedDatabase(shared: SharedDatabase): Promise<boolean> {
   }
   const closing = shared.history.idle().then(() => {
     if (shared.db.isOpen) return shared.db.close()
-  }).catch(() => undefined).finally(() => {
+  }).catch((): undefined => undefined).finally(() => {
     if (sharedDatabases.get(shared.path) === shared) sharedDatabases.delete(shared.path)
   })
   shared.closing = closing

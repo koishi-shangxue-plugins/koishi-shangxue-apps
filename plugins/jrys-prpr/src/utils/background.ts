@@ -1,96 +1,72 @@
-import fs from 'node:fs'
+import { readdir, readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
+import type { Context } from 'koishi'
 import type { Config } from '../types'
+import { isHttpUrl } from './image'
 
-/**
- * 随机获取背景图片 URL
- * 支持多种格式：txt文件、文件夹、网络URL、本地文件
- */
-export function getRandomBackground(config: Config): string {
-  const rawPath = config.BackgroundURL[Math.floor(Math.random() * config.BackgroundURL.length)]
+const imageFile = /\.(?:jpe?g|png|gif|bmp|webp)$/i
 
-  // 首先检查是否为网络 URL
-  if (rawPath.startsWith('http://') || rawPath.startsWith('https://')) {
-    return rawPath
-  }
-
-  // 否则，视为本地路径（可能是 file:/// URL 或普通文件系统路径）
-  try {
-    return handleLocalPath(rawPath)
-  } catch (error) {
-    throw new Error(`处理本地背景路径失败: "${rawPath}". 错误: ${error.message}`)
-  }
+async function readList(file: string, signal: AbortSignal) {
+  const text = await readFile(file, { encoding: 'utf8', signal })
+  return text.split(/\r?\n/).map(line => line.trim()).filter(Boolean)
 }
 
-/**
- * 处理本地文件路径（可以是普通路径或 file:/// URL）
- */
-function handleLocalPath(filePath: string): string {
-  let localPath: string;
-  // 如果是 file:/// URL，转换为普通路径
-  if (filePath.startsWith('file:///')) {
-    try {
-      localPath = fileURLToPath(filePath)
-    } catch (error) {
-      throw new Error(`无效的 file URL: ${filePath}`)
-    }
-  } else {
-    localPath = filePath
-  }
-
-  // 检查路径是否存在
-  if (!fs.existsSync(localPath)) {
-    throw new Error(`路径不存在: ${localPath}`)
-  }
-
-  const stats = fs.lstatSync(localPath)
-
-  // 如果是文件夹：收集目录内的图片文件 + txt 文件每行 URL，合并后随机选一个
-  if (stats.isDirectory()) {
-    const entries = fs.readdirSync(localPath)
-    const candidates: string[] = []
-
-    for (const entry of entries) {
-      const fullPath = path.join(localPath, entry)
-      // 图片文件直接作为候选项
-      if (/\.(jpg|jpeg|png|gif|bmp|webp)$/i.test(entry)) {
-        candidates.push(pathToFileURL(fullPath).href)
-        continue
-      }
-      // txt 文件：每一行都作为候选项（行内容为 URL 或路径）
-      if (/\.txt$/i.test(entry)) {
-        const lines = fs.readFileSync(fullPath, 'utf-8')
-          .split('\n')
-          .map(l => l.trim())
-          .filter(Boolean)
-        candidates.push(...lines)
+async function scan(file: string, signal: AbortSignal): Promise<string[]> {
+  const info = await stat(file)
+  signal.throwIfAborted()
+  const items: string[] = []
+  if (info.isDirectory()) {
+    for (const entry of await readdir(file, { withFileTypes: true })) {
+      signal.throwIfAborted()
+      if (!entry.isFile()) continue
+      const name = path.join(file, entry.name)
+      if (imageFile.test(name)) items.push(pathToFileURL(name).href)
+      else if (/\.txt$/i.test(name)) {
+        for (const url of await readList(name, signal)) items.push(url)
       }
     }
-
-    if (candidates.length === 0) {
-      throw new Error(`文件夹 "${localPath}" 中未找到有效图片文件或 txt 条目`)
-    }
-    return candidates[Math.floor(Math.random() * candidates.length)]
+  } else if (info.isFile()) {
+    if (imageFile.test(file)) return [pathToFileURL(file).href]
+    if (/\.txt$/i.test(file)) return readList(file, signal)
   }
+  return items
+}
 
-  // 如果是文件
-  if (stats.isFile()) {
-    // 如果是 .txt 文件
-    if (localPath.endsWith('.txt')) {
-      const lines = fs.readFileSync(localPath, 'utf-8').split('\n').filter(Boolean)
-      if (lines.length === 0) {
-        throw new Error(`.txt 文件为空: ${localPath}`)
-      }
-      // 从文件中随机选择一行并返回
-      return lines[Math.floor(Math.random() * lines.length)].trim()
-    }
+type Source = { expires: number, task: Promise<string[]> }
 
-    // 如果是图片文件
-    if (/\.(jpg|png|gif|bmp|webp)$/i.test(localPath)) {
-      return pathToFileURL(localPath).href
+export function createBackgroundPicker(ctx: Context, config: Config) {
+  const sources = new Map<string, Source>()
+  const controller = new AbortController()
+  const { signal } = controller
+  ctx.on('dispose', () => {
+    controller.abort()
+    sources.clear()
+  })
+
+  // 只缓存候选列表，不缓存随机结果。并发请求共享一次扫描。
+  return async () => {
+    signal.throwIfAborted()
+    const raw = config.BackgroundURL[Math.floor(Math.random() * config.BackgroundURL.length)]?.trim()
+    if (!raw) throw new Error('请先配置运势背景图来源')
+    if (isHttpUrl(raw)) return raw
+    const file = raw.startsWith('file:') ? fileURLToPath(raw) : path.resolve(raw)
+    let entry = sources.get(file)
+    if (!entry || entry.expires <= Date.now()) {
+      const task = scan(file, signal).then(items => {
+        if (!items.length) throw new Error('没有可用的背景图：' + file)
+        const current = sources.get(file)
+        if (current?.task === task) current.expires = Date.now() + 30000
+        return items
+      }).catch(error => {
+        if (sources.get(file)?.task === task) sources.delete(file)
+        throw error
+      })
+      entry = { expires: Infinity, task }
+      sources.set(file, entry)
     }
+    const items = await entry.task
+    signal.throwIfAborted()
+    return items[Math.floor(Math.random() * items.length)]
   }
-
-  throw new Error(`不支持的本地路径格式: ${localPath}`)
 }

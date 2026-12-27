@@ -2,7 +2,7 @@ import { Context, Schema } from 'koishi'
 import { Console } from '@koishijs/console'
 import { } from '@koishijs/plugin-server'
 import path from 'node:path'
-import { existsSync } from 'node:fs'
+import { stat } from 'node:fs/promises'
 import { setupWsBridge } from './ws-bridge'
 
 export const name = 'chat-onebot'
@@ -48,10 +48,13 @@ export interface Config {
   protocolEndpoint?: string
   protocolToken?: string
   accessToken?: string
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     basePath: Schema.string().default('/chat-onebot').description('挂载路径'),
   }).description('挂载路径配置'),
@@ -96,29 +99,38 @@ export const Config: Schema<Config> = Schema.intersect([
   ]),
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('日志调试模式').experimental(),
+    debugLogging: Schema.boolean().default(false).description('日志调试模式').experimental(),
   }).description('调试设置'),
 ]) as Schema<Config>
 
-const activeInstances = new Map<string, { mode: 'online' | 'local', basePath: string }>()
+interface InstanceInfo { mode: 'online' | 'local'; basePath: string }
+
+declare module '@koishijs/console' {
+  interface Events {
+    'chat-onebot/get-instances'(): InstanceInfo[]
+  }
+}
+
+const activeInstances = new Map<string, InstanceInfo>()
 let entryRegistered = false
 
 export function apply(ctx: Context, config: Config) {
   if (config.enableWebUI) {
     activeInstances.set(config.basePath, { mode: config.mode ?? 'local', basePath: config.basePath })
   }
-  ctx.on('dispose', () => {
+  ctx.on('dispose', async () => {
+    if (!config.enableWebUI) return
     activeInstances.delete(config.basePath)
     try {
-      ;(ctx.console as any).broadcast('chat-onebot/instances', Array.from(activeInstances.values()))
+      await ctx.console.broadcast('chat-onebot/instances', Array.from(activeInstances.values()))
     } catch {}
   })
 
   const logger = ctx.logger('chat-onebot')
 
-  function logInfo(...args: any[]) {
-    if (config.loggerinfo) {
-      (logger.info as (...args: any[]) => void)(...args)
+  function logInfo(message: string, ...args: unknown[]) {
+    if (config.debugLogging) {
+      logger.info(message, ...args)
     }
   }
 
@@ -135,7 +147,7 @@ export function apply(ctx: Context, config: Config) {
       accessToken: config.accessToken,
     }, (msg) => logInfo(msg), logger)
 
-    ctx.console.addListener('chat-onebot/get-instances' as any, async () =>
+    ctx.console.addListener('chat-onebot/get-instances', () =>
       Array.from(activeInstances.values())
     )
 
@@ -149,8 +161,10 @@ export function apply(ctx: Context, config: Config) {
     }
 
     const localPath = path.resolve(__dirname, '..', 'Stapxs-QQ-Lite/dist')
-    if (existsSync(localPath)) {
-      const handleStaticFile = async (koaCtx: any, params0: string) => {
+    const localDir = await stat(localPath).catch((): undefined => undefined)
+    if (!ctx.scope.isActive) return
+    if (localDir?.isDirectory()) {
+      const handleStaticFile = async (koaCtx: { params: Record<string, string>; type: string; status: number; body: unknown }) => {
         let requestPath = koaCtx.params[0] || '/'
 
         if (requestPath.startsWith('/')) {
@@ -163,8 +177,9 @@ export function apply(ctx: Context, config: Config) {
         logInfo('本地模式 - 原始路径:', koaCtx.params[0], '处理后:', filePath, '完整路径:', fullPath)
 
         try {
-          const fileExists = existsSync(fullPath)
-          const isFile = fileExists && require('fs').statSync(fullPath).isFile()
+          const info = await stat(fullPath).catch((): undefined => undefined)
+          const fileExists = !!info
+          const isFile = info?.isFile()
 
           logInfo('文件检查:', { exists: fileExists, isFile: isFile })
 
@@ -195,11 +210,11 @@ export function apply(ctx: Context, config: Config) {
       }
 
       ctx.server.get(`${config.basePath}/local(/.*)?`, async (koaCtx) => {
-        await handleStaticFile(koaCtx, koaCtx.params[0])
+        await handleStaticFile(koaCtx)
       })
 
       ctx.server.get(`${config.basePath}(/(?!local).+)`, async (koaCtx) => {
-        await handleStaticFile(koaCtx, koaCtx.params[0])
+        await handleStaticFile(koaCtx)
       })
 
       logInfo('本地模式已启用，路径:', localPath)
@@ -211,7 +226,7 @@ export function apply(ctx: Context, config: Config) {
 
     if (config.enableWebUI) {
       try {
-        ;(ctx.console as any).broadcast('chat-onebot/instances', Array.from(activeInstances.values()))
+        await ctx.console.broadcast('chat-onebot/instances', Array.from(activeInstances.values()))
       } catch {}
     }
   })

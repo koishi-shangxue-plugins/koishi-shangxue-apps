@@ -1,7 +1,7 @@
 import { Context } from 'koishi'
 import { Config } from './config'
 import { UniversalTranslation } from './service'
-export const languageMap = require('./languageMap.json')
+export const languageMap: Record<string, string> = require('./languageMap.json')
 
 export * from './config'
 
@@ -36,7 +36,7 @@ export function apply(ctx: Context, config: Config) {
                 input: text,
                 target: to
             })
-            return result
+            if (ctx.scope.isActive) return result || '翻译失败，请稍后再试。'
         })
 
     ctx.command('universal-translation/语言代码对照表')

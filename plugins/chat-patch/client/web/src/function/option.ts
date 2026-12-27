@@ -300,13 +300,9 @@ function setMsgType(value: any) {
  */
 function changeInitialScale(value: number) {
     const viewport = document.getElementById('viewport')
-    if (viewport && value && value >= 0.5 && value <= 1.5) {
-        (viewport as any).content =
-            `width=device-width, initial-scale=${value}, maximum-scale=5, user-scalable=0`
-    } else {
-        (viewport as any).content =
-            'width=device-width, initial-scale=0.85, maximum-scale=5, user-scalable=0'
-    }
+    if (!(viewport instanceof HTMLMetaElement)) return
+    const scale = value >= 0.5 && value <= 1.5 ? value : 0.85
+    viewport.content = `width=device-width, initial-scale=${scale}, maximum-scale=5, user-scalable=0`
 }
 
 /**
@@ -647,7 +643,7 @@ export function runASWEvent(event: Event) {
     if (sender != null) {
         const type = sender.nodeName
         const name = sender.getAttribute('name')
-        let value = null as any
+        let value: string | boolean | null | undefined = null
         switch (type) {
             case 'SELECT': {
                 value = (sender as HTMLSelectElement).options[

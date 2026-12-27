@@ -75,11 +75,14 @@ export const usage = `
 `;
 
 export const Config = koishi.Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  koishi.Schema.transform(koishi.Schema.object({ consoleinfo: koishi.Schema.boolean(), debugLogging: koishi.Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
     koishi.Schema.object({
         Maximumidiom: koishi.Schema.number().description('返回`成语`的最大数量限制').default(10),
         MaximumnearSynonyms: koishi.Schema.number().description('返回`近义词`的最大数量限制').default(5),
         imagifyoutput: koishi.Schema.boolean().description("图片输出模式 `需要puppeteer服务`").default(false),
-        consoleinfo: koishi.Schema.boolean().description("日志调试模式").default(false),
+        debugLogging: koishi.Schema.boolean().description("日志调试模式").default(false),
     }).description('基础设置'),
 ]);
 
@@ -135,7 +138,7 @@ ctx.command('成语查询 <idiom>')
           // 不包含问号，直接查询成语释义
           const url = `https://www.hanyuguoxue.com/chengyu/search?words=${encodeURIComponent(idiom)}`;
           try {
-            const response = await ctx.http.get(url);
+            const response = await ctx.http.get<string>(url);
             const match = response.match(/<meta content="([^"]+)" name="description">/);
             if (match && match[1]) {
               const definition = match[1];
@@ -176,7 +179,7 @@ ctx.command('成语查询 <idiom>')
         // 从配置中获取最大返回数量
         const maxResults = Config.Maximumidiom;
         try {
-            const response = await ctx.http.get(url);
+            const response = await ctx.http.get<string>(url);
             const matches = response.match(/<div class="title">[\s\S]*?<\/div>/g);
             if (matches && matches.length > 0) {
                 // 使用配置的最大返回数量限制结果
@@ -216,7 +219,7 @@ ctx.command('反义词查询 <word>')
   await queryWord(word, session, 'antonyms');
 });
 // 通用的`近义词查询` 反义词查询` 查询函数
-async function queryWord(word, session, type) {
+async function queryWord(word: string, session: koishi.Session, type: 'synonyms' | 'antonyms') {
   if (!word || word.length === 0 || word.includes('?') || word.includes('？')) {
       await session.send(session.text(".Incomplete_input"));
       return;
@@ -226,7 +229,7 @@ async function queryWord(word, session, type) {
   const url = `${baseUrl}${path}?words=${encodeURIComponent(word)}`;
 
   try {
-      const response = await ctx.http.get(url);
+      const response = await ctx.http.get<string>(url);
       const regex = /<li>.*?<h3><a[^>]+title=[^>]+>(.*?)<\/a><\/h3>.*?<p class=pinyin>(.*?)<\/p>.*?<p class=summary>(.*?)<\/p>.*?<\/li>/gs;
       const matches = [...response.matchAll(regex)];
       const maxResults = Config.MaximumnearSynonyms;
@@ -255,8 +258,8 @@ async function queryWord(word, session, type) {
 }
 
 // 根据replaceTitle参数动态替换HTML中的标题
-function replaceHtmlTitle(htmlContent, replaceTitle) {
-  const titles = {
+function replaceHtmlTitle(htmlContent: string, replaceTitle: number) {
+  const titles: Record<number, string> = {
       0: "【释义】",
       1: "【成语结果】",
       2: "【近义词查询结果】",
@@ -265,7 +268,7 @@ function replaceHtmlTitle(htmlContent, replaceTitle) {
   return htmlContent.replace(/\\3010\\91ca\\4e49\\3011/g, titles[replaceTitle]);
 }
 
-async function HTMLtoPNG(words, paraphrase, replaceTitle = 0) {
+async function HTMLtoPNG(words: string, paraphrase: string, replaceTitle = 0) {
       const browser = ctx.puppeteer.browser;
       const context = await browser.createBrowserContext();
       try {
@@ -288,7 +291,7 @@ async function HTMLtoPNG(words, paraphrase, replaceTitle = 0) {
         htmlContent = htmlContent.replace('<!--词语的释义-->', paraphraseHtml);
         await page.setContent(htmlContent, { waitUntil: 'load' });
         const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
-        if (Config.consoleinfo) {
+        if (Config.debugLogging) {
             logger.error(`\n${words}：\n ${paraphrase}`);
         }
         return imageBuffer;

@@ -10,8 +10,8 @@ export interface Config {
   testCommand?: string
   testModel?: string
   localDebug: boolean
-  loggerInfo: boolean
-  loggerDebug: boolean
+  verboseLogging: boolean
+  debugLogging: boolean
 }
 export interface ProviderEntry {
   name: string

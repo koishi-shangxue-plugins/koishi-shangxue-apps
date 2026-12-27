@@ -400,7 +400,7 @@ export class HackChatBot extends Bot<Context, Config> {
     const quoted = quoteId ? this.getMessage(channel, quoteId) : Promise.resolve(null)
     return quoted.then(async (message) => {
       if (!message || !message.content) return children
-      const quotedText = message.content.split('\n').map((line) => `> ${line}`).join('\n')
+      const quotedText = message.content.split('\n').map((line: string) => `> ${line}`).join('\n')
       const content = typeof children === 'string' ? children : h.normalize(children).map((element) => typeof element === 'string' ? element : element.toString()).join('')
       return `${quotedText}\n\n${content}`
     })

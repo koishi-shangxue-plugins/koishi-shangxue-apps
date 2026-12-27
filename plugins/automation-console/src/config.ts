@@ -33,6 +33,9 @@ export const defaultCommandTable = [
 // 配置 Schema
 export const ConfigSchema: Schema<Config> =
   Schema.intersect([
+    // 兼容旧配置，显式填写的新开关优先。
+    Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+      (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
     Schema.object({
       accessPort: Schema.union([
         Schema.const(0).description('自动检测'),
@@ -56,6 +59,6 @@ export const ConfigSchema: Schema<Config> =
       maxlist: Schema.number().default(5).description("【找到多个匹配的插件】时，返回的最大数量"),
       resolvetimeout: Schema.number().default(10).description("【刷新】依赖后需要等待的时间（单位：秒）"),
       extraWaitTimeout: Schema.number().default(30).description("每一步操作至多额外等待的秒数（适用于慢速服务器）"),
-      loggerinfo: Schema.boolean().default(false).description("日志调试模式").experimental(),
+      debugLogging: Schema.boolean().default(false).description("日志调试模式").experimental(),
     }).description('进阶设置'),
   ]) as Schema<Config>;

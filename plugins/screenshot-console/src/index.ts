@@ -23,25 +23,30 @@ export interface Config {
   cacheDuration: number
   colorTheme: ColorTheme
   boundEmails: BoundEmail[]
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
-export const Config: Schema<Config> = Schema.object({
-  registryUrl: Schema.string().role('link').default('https://registry.koishi.chat/index.json').description('插件市场索引地址'),
-  proxyUrl: Schema.string().role('link').default('https://web-proxy.apifox.cn/api/v1/request').description('HTTP 代理地址'),
-  proxyTimeout: Schema.natural().default(15000).description('HTTP 请求超时，单位为毫秒'),
-  cacheDuration: Schema.natural().default(30).description('插件市场索引缓存时间，单位为分钟'),
-  colorTheme: Schema.union([
-    Schema.const('black').description('黑色'),
-    Schema.const('white').description('白色'),
-    Schema.const('gray').description('灰色'),
-  ]).role('radio').default('gray').description('搜索结果颜色主题'),
-  boundEmails: Schema.array(Schema.object({
-    userId: Schema.string().description('用户 ID，可填写平台前缀'),
-    email: Schema.string().description('邮箱地址'),
-  })).role('table').default([]).description('用户邮箱映射'),
-  loggerinfo: Schema.boolean().default(false).description('调试日志开关').experimental(),
-})
+export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+  Schema.object({
+    registryUrl: Schema.string().role('link').default('https://registry.koishi.chat/index.json').description('插件市场索引地址'),
+    proxyUrl: Schema.string().role('link').default('https://web-proxy.apifox.cn/api/v1/request').description('HTTP 代理地址'),
+    proxyTimeout: Schema.natural().default(15000).description('HTTP 请求超时，单位为毫秒'),
+    cacheDuration: Schema.natural().default(30).description('插件市场索引缓存时间，单位为分钟'),
+    colorTheme: Schema.union([
+      Schema.const('black').description('黑色'),
+      Schema.const('white').description('白色'),
+      Schema.const('gray').description('灰色'),
+    ]).role('radio').default('gray').description('搜索结果颜色主题'),
+    boundEmails: Schema.array(Schema.object({
+      userId: Schema.string().description('用户 ID，可填写平台前缀'),
+      email: Schema.string().description('邮箱地址'),
+    })).role('table').default([]).description('用户邮箱映射'),
+    debugLogging: Schema.boolean().default(false).description('调试日志开关').experimental(),
+  }),
+])
 
 const logger = new Logger(name)
 
@@ -68,7 +73,7 @@ function getTokens(session: Session, config: Config, input: string) {
 }
 
 export function apply(ctx: Context, config: Config) {
-  const getRegistry = createRegistry(ctx, config, message => debugLog(config.loggerinfo, message))
+  const getRegistry = createRegistry(ctx, config, message => debugLog(config.debugLogging, message))
   ctx.command('插件市场搜索 <keyword:text>', '插件市场搜索')
     .action(async ({ session }, keyword) => {
       const tokens = getTokens(session, config, keyword || '')
@@ -104,7 +109,7 @@ export function apply(ctx: Context, config: Config) {
       }
 
       try {
-        debugLog(config.loggerinfo, '开始请求插件市场索引')
+        debugLog(config.debugLogging, '开始请求插件市场索引')
         const index = await getRegistry()
         if (!ctx.scope.isActive) return
         const packages = searchRegistry(index, regexes)
@@ -114,11 +119,11 @@ export function apply(ctx: Context, config: Config) {
           if (sort === 'rating') return right.rating - left.rating
           return right.publishTime - left.publishTime
         })
-        debugLog(config.loggerinfo, `搜索完成，命中 ${packages.length} 个插件`)
+        debugLog(config.debugLogging, `搜索完成，命中 ${packages.length} 个插件`)
 
         return await screenshot(ctx, packages, config.colorTheme)
       } catch (error) {
-        debugLog(config.loggerinfo, '插件市场搜索失败', error)
+        debugLog(config.debugLogging, '插件市场搜索失败', error)
         return `插件市场搜索失败：${getRequestError(error)}`
       }
     })

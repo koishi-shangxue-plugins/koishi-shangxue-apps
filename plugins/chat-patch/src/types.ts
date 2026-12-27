@@ -21,6 +21,11 @@ export interface SatoriLoginInfo {
   features?: string[]
 }
 
+export type SatoriGatewayPayload =
+  | { kind: 'ready'; logins: SatoriLoginInfo[] }
+  | { kind: 'event'; event: SatoriEventPayload }
+  | { kind: 'status'; online: boolean }
+
 export interface SatoriEventPayload {
   type: string
   platform: string
@@ -121,7 +126,7 @@ export interface PluginConfigPayload {
   historyPageSize: number
   maxMediaFiles: number
   blockedPlatforms: Array<{ platformName: string; exactMatch: boolean }>
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 export interface ContactCacheItem {

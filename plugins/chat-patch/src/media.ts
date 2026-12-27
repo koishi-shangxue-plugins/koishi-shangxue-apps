@@ -116,7 +116,7 @@ async function forEachConcurrent<T>(
     while (cursor < items.length) {
       const current = cursor
       cursor += 1
-      await task(items[current]).catch(() => undefined)
+      await task(items[current]).catch((): undefined => undefined)
     }
   })
   await Promise.all(workers)
@@ -233,7 +233,7 @@ export class MediaManager {
     const task = this.resolveAndDownload(url, controller.signal).then(async filePath => {
       if (filePath && !this.stopped) await this.database.recordMedia(url, filePath, channelId)
       return filePath
-    }).catch(error => {
+    }).catch((error: unknown): null => {
       if (!controller.signal.aborted) this.logger.warn('媒体缓存失败:', url, error)
       return null
     }).finally(() => {
@@ -310,7 +310,7 @@ export class MediaManager {
         await pipeline(detected, createWriteStream(tempPath))
         await fs.rename(tempPath, filePath)
       } catch (error) {
-        await fs.unlink(tempPath).catch(() => undefined)
+        await fs.unlink(tempPath).catch((): undefined => undefined)
         throw error
       }
       this.logger.logInfo('媒体已缓存:', filename)

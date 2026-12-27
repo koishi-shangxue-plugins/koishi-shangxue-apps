@@ -10,8 +10,6 @@ import { createLifecycleEvent } from '../utils'
 import { Context } from 'koishi'
 import { WebSocket } from 'ws'
 
-const kClient = Symbol('client')
-
 type ServerConfig = {
   overflowMode?: boolean
   path: string
@@ -28,6 +26,7 @@ type CachedResponse = {
 }
 
 export class WebSocketServer {
+  private readonly clients = new WeakMap<WebSocket, ClientState>()
   private route?: ReturnType<Context['server']['ws']>
   private cleanupTimer?: () => void
   private recentRequests = new Map<string, CachedResponse>()
@@ -47,7 +46,7 @@ export class WebSocketServer {
         authorized: false,
         lastHeartbeat: Date.now(),
       }
-      socket[kClient] = client
+      this.clients.set(socket, client)
 
       const clientRole = headers['x-client-role']?.toString()
       if (clientRole && clientRole !== 'Universal') {
@@ -214,7 +213,7 @@ export class WebSocketServer {
     if (!this.route) return 0
     let sentCount = 0
     for (const socket of this.route.clients) {
-      const client = socket[kClient] as ClientState
+      const client = this.clients.get(socket)
       if (!client?.authorized || socket.readyState !== WebSocket.OPEN) continue
       try {
         socket.send(JSON.stringify(event))

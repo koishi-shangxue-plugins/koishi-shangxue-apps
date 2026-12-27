@@ -46,13 +46,13 @@ export async function getImageFile(ctx: Context, source: string): Promise<ImageF
 /**
  * 将图片 URL 转换为 Base64 格式
  */
-export async function convertToBase64image(ctx: Context, url: string, logInfo: (...args: any[]) => void): Promise<string> {
+export async function convertToBase64image(ctx: Context, url: string, logInfo: (...args: unknown[]) => void): Promise<string> {
   logInfo("转换base64：", url)
   try {
     const { buffer, mimeType } = await getImageFile(ctx, url)
     return bufferToDataUrl(buffer, mimeType)
   } catch (error) {
-    throw new Error(`转换本地图片为 Base64 失败: ${url}, 错误: ${error.message}`)
+    throw new Error(`转换本地图片为 Base64 失败: ${url}, 错误: ${error instanceof Error ? error.message : String(error)}`)
   }
 }
 

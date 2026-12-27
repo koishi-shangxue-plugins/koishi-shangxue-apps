@@ -12,7 +12,7 @@ export function createPluginLogger(ctx: Context, config: Config): PluginLogger {
 
   return {
     debug(message, ...args) {
-      if (!config.loggerinfo) return
+      if (!config.debugLogging) return
       logger.info(message, ...args)
     },
     error(message, ...args) {

@@ -8,15 +8,12 @@ import { ChatDatabase } from './database'
 import { PluginLogger } from './logger'
 import { Recorder } from './recorder'
 import { resolveSatoriEndpoint, toSatoriEventUrl } from './satori'
-import { SatoriEventPayload, SatoriLoginInfo } from './types'
+import type { SatoriEventPayload, SatoriLoginInfo, SatoriGatewayPayload } from './types'
 
 const WS_OPEN = 1
 const RECONNECT_MAX_DELAY = 30000
 
-export type SatoriGatewayPayload =
-  | { kind: 'ready'; logins: SatoriLoginInfo[] }
-  | { kind: 'event'; event: SatoriEventPayload }
-  | { kind: 'status'; online: boolean }
+export type { SatoriGatewayPayload } from './types'
 
 type SatoriGatewayHandler = (payload: SatoriGatewayPayload) => void
 

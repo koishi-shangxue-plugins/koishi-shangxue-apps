@@ -1,5 +1,8 @@
 {
   "compilerOptions": {
+    "noImplicitAny": true,
+    "noImplicitThis": true,
+    "useUnknownInCatchVariables": true,
     "target": "ES2020",
     "module": "ESNext",
     "moduleResolution": "Bundler",

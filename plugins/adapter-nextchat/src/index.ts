@@ -52,8 +52,8 @@ export function apply(ctx: Context, config: ConfigType) {
 
   // 处理权限更新
   ctx.middleware(async (session: Session<'authority'>, next) => {
-    if (session.platform === 'nextchat' && session['_authority'] !== undefined) {
-      const authority = session['_authority'];
+    if (session.platform === 'nextchat' && '_authority' in session && typeof session._authority === 'number') {
+      const authority = session._authority;
       await session.observeUser(['authority']);
       if (session.user.authority !== authority) {
         session.user.authority = authority;

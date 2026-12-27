@@ -1,8 +1,7 @@
 import type { Context } from 'koishi';
-import { Schema, h } from 'koishi';
-import * as fs from 'node:fs';
-import * as path from 'node:path';
-import { ImageRecords, writeUnique } from './records';
+import { Schema } from 'koishi';
+import { registerCommands } from './commands';
+
 export const name = "image-save-path";
 export const inject = {
   required: ['http']
@@ -141,7 +140,26 @@ export const usage = `
 </ul>
 `;
 
+export interface PluginConfig {
+  Interaction_mode: '1' | '2' | '3' | '4' | '5';
+  Preview?: unknown[];
+  commandName: string;
+  showSavePath: boolean;
+  checkDuplicate: boolean;
+  imageSaveMode: boolean;
+  savePaths: { name: string; path: string }[];
+  ImageExtension?: { prefix: string; suffix: string }[];
+  autoRenameRules: string;
+  autosavePics?: boolean;
+  groupListmapping?: { enable: boolean; groupList: string; count: number; defaultsavepath: string }[];
+  debugLogging: boolean;
+  command_of_get_link: boolean;
+}
+
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
 
   Schema.object({
     Interaction_mode: Schema.union([
@@ -205,7 +223,7 @@ export const Config = Schema.intersect([
   }).description('文件保存设置'),
 
   Schema.object({
-    autosavePics: Schema.boolean().description("自动保存 的总开关：用于对重复一定次数的图进行保存<br>`如需查看详情日志，请开启consoleinfo配置项`"),
+    autosavePics: Schema.boolean().description("自动保存 的总开关：用于对重复一定次数的图进行保存<br>`如需查看详情日志，请开启debugLogging配置项`"),
   }).description('进阶设置'),
   Schema.union([
     Schema.object({
@@ -237,26 +255,12 @@ export const Config = Schema.intersect([
   ]),
 
   Schema.object({
-    consoleinfo: Schema.boolean().default(false).description('日志调试模式'),
+    debugLogging: Schema.boolean().default(false).description('日志调试模式'),
     command_of_get_link: Schema.boolean().default(false).description('是否开启`获取链接`的调试指令').experimental(),
   }).description('调试设置'),
 ])
 
-
-
-export type PluginConfig = ReturnType<typeof Config>;
-
 export function apply(ctx: Context, config: PluginConfig) {
-  function loggerinfo(message: string, message2?: unknown) {
-    if (config.consoleinfo) {
-      if (message2) {
-        ctx.logger.info(`${message}${message2}`)
-      } else {
-        ctx.logger.info(message);
-      }
-    }
-  }
-
   // 本地化支持
   ctx.i18n.define("zh-CN", {
     commands: {
@@ -280,6 +284,7 @@ export function apply(ctx: Context, config: PluginConfig) {
       "获取链接": {
         description: "获取图片链接",
         messages: {
+          "image_save_failed_get_info": "获取图片信息失败。",
           "image_save_notfound_image": "请回复带有图片的消息。",
           "image_save_waitinput": "请发送图片：",
           "image_save_invalidimage": "输入的图片无效。",
@@ -296,428 +301,11 @@ export function apply(ctx: Context, config: PluginConfig) {
     }
   });
 
-  const interactionMode = config.Interaction_mode || '1';
-  // 提取 URL 的函数
-  const extractUrl = (content) => {
-    let urls = h.select(content, 'img').map(item => item.attrs.src);
-    if (urls?.length > 0) {
-      return urls;
-    }
-    urls = h.select(content, 'mface').map(item => item.attrs.url);
-    return urls?.length > 0 ? urls : null;
-  };
-
-  const replacePlaceholders = (template, session, config) => {
-    const date = new Date();
-    const variables = {
-      'YYYY': date.getFullYear(), // 年份，例如 2023
-      'MM': String(date.getMonth() + 1).padStart(2, '0'), // 月份，例如 01 到 12
-      'DD': String(date.getDate()).padStart(2, '0'), // 日期，例如 01 到 31
-      'A': String(Math.floor(Math.random() * 10)), // 一位随机数字，范围 0 到 9
-      'BB': String(Math.floor(Math.random() * 100)).padStart(2, '0'), // 两位随机数字，范围 00 到 99
-      'CCC': String(Math.floor(Math.random() * 1000)).padStart(3, '0'), // 三位随机数字，范围 000 到 999
-    };
-
-    return template.replace(/\$\{([^}]+)\}/g, (match, key) => {
-      // 如果 key 是预定义的变量（如 YYYY, MM 等），直接替换
-      if (variables[key]) {
-        return variables[key];
-      }
-
-      // 如果 key 是 session 或 config 的字段，动态提取
-      const parts = key.split('.');
-      if (parts[0] === 'session' || parts[0] === 'config') {
-        const obj = parts[0] === 'session' ? session : config;
-        return parts.slice(1).reduce((acc, part) => acc?.[part], obj) || match;
-      }
-
-      // 如果 key 不是预定义的变量，返回原占位符
-      return match;
-    });
-  };
-
-  const generateFilename = (session, config) => {
-    // 替换占位符
-    let filename = replacePlaceholders(config.autoRenameRules, session, config);
-    // 替换非法字符
-    filename = filename.replace(/[\u0000-\u001f\u007f-\u009f\/\\:*?"<>|]/g, '_');
-
-    loggerinfo(filename);
-    return filename;
-  };
-
-  let disposed = false;
-  ctx.on('dispose', () => { disposed = true; });
-  const getImageInfoAndBuffer = async (url, safeFilename, ctx: Context) => {
-    try {
-      const file = await ctx.http.file(url);
-
-      if (!file || !file.data) {
-        throw new Error('无法获取图片数据');
-      }
-
-      let detectedExtension = '';
-
-      // 优先根据 file.type 和 file.mime 确定后缀名
-      if (file.type === 'image/jpeg' || file.mime === 'image/jpeg') {
-        detectedExtension = '.jpg';
-      } else if (file.type === 'image/png' || file.mime === 'image/png') {
-        detectedExtension = '.png';
-      } else if (file.type === 'image/gif' || file.mime === 'image/gif') {
-        detectedExtension = '.gif';
-      } else if (file.type === 'image/webp' || file.mime === 'image/webp') {
-        detectedExtension = '.webp';
-      } else if (file.type === 'image/bmp' || file.mime === 'image/bmp') {
-        detectedExtension = '.bmp';
-      } else if (file.type || file.mime) {
-        // 如果有 type 或 mime，但不是常见的图片类型，则记录警告
-        ctx.logger.warn(`未知的图片类型，file.type=${file.type}, file.mime=${file.mime}`);
-        detectedExtension = '.png'; // 默认使用 .png
-      } else {
-        // 如果没有任何类型信息，则记录错误
-        ctx.logger.error(`无法检测到文件类型，file.type=${file.type}, file.mime=${file.mime}`);
-        detectedExtension = '.png'; // 默认使用 .png
-      }
-
-      const finalFilename = `${safeFilename}${detectedExtension}`;
-      loggerinfo(finalFilename)
-      return {
-        buffer: Buffer.from(file.data),
-        filename: finalFilename,
-        extension: detectedExtension
-      };
-    } catch (error) {
-      ctx.logger.error(`获取图片信息和Buffer失败: ${error.message}`);
-      throw error;
-    }
-  };
-
-
-  ctx.command(`${config.commandName} [参数...]`, { captureQuote: false })
-    .option('name', '-n <name:string> 严格指定图片重命名')
-    .action(async ({ session, options }, ...args) => {
-      let 文件名, 路径名称, 图片;
-
-      switch (interactionMode) {
-        case '1':
-          [文件名, 路径名称, 图片] = args;
-          break;
-        case '2':
-          [路径名称, 文件名, 图片] = args;
-          break;
-        case '3':
-          [文件名, 图片] = args;
-          break;
-        case '4':
-          [路径名称, 图片] = args;
-          break;
-        case '5':
-          [图片] = args;
-          break;
-        default:
-          [文件名, 路径名称, 图片] = args;
-      }
-
-      const quotemessage = session.quote?.content;
-      let urlhselect;
-      loggerinfo('session.content： ', session.content);
-      // 处理图片源
-      if (quotemessage) {
-        // 回复保存图片
-        urlhselect = extractUrl(quotemessage);
-        if (!urlhselect) {
-          await session.send(session.text(".image_save_notfound_image"))
-          return;
-        }
-        loggerinfo('触发回复的目标消息内容： ', quotemessage);
-      } else if (图片) {
-        // 用户直接输入图片
-        urlhselect = extractUrl(图片);
-        if (!urlhselect) {
-          await session.send(session.text(".image_save_notfound_image"))
-          return;
-        }
-        loggerinfo('用户直接输入的图片内容为： ', urlhselect);
-      } else {
-        // 交互保存图片
-        await session.send(session.text(".image_save_waitinput"))
-        const image = await session.prompt(30000);
-        urlhselect = extractUrl(image);
-        if (!urlhselect) {
-          //return '无法提取图片URL。';
-          await session.send(session.text(".image_save_invalidimage"))
-          return;
-        }
-        loggerinfo('用户输入： ', image);
-      }
-
-      if (urlhselect.length > 1 && !config.checkDuplicate) {
-        await session.send(session.text(".image_save_path_select_prompt"))
-        return;
-      }
-
-      // 处理名称
-      if (文件名?.length <= 0) {
-        // 如果长度小于等于 1，认为路径名称无效
-        文件名 = undefined;
-      } else {
-        loggerinfo('文件名： ', 文件名);
-      }
-
-      if (路径名称?.length <= 0) {
-        // 如果长度小于等于 1，认为路径名称无效
-        路径名称 = undefined;
-      } else {
-        loggerinfo('路径名称： ', 路径名称);
-      }
-
-      // 选择保存路径
-      let selectedPath;
-      if (interactionMode === '3' || interactionMode === '5' || (config.imageSaveMode && !路径名称)) {
-        selectedPath = config.savePaths[0]?.path;
-        if (!selectedPath) return session.text(".image_save_no_defaultpath");
-      } else if (interactionMode === '4') {
-        const selected = config.savePaths.find(item => item.name === 路径名称);
-        if (!selected) {
-          await session.send(session.text(".image_save_path_invalid") + '\n' + config.savePaths.map(item => `${item.name}: ${item.path}`).join('\n'));
-          const input = await session.prompt(30000);
-          const selected = config.savePaths.find(item => item.name === input);
-          if (!selected) return session.text(".image_save_notselected");
-          selectedPath = selected.path;
-        } else {
-          selectedPath = selected.path;
-        }
-      } else {
-        if (路径名称) {
-          const selected = config.savePaths.find(item => item.name === 路径名称);
-          if (!selected) {
-            await session.send(session.text(".image_save_path_invalid") + '\n' + config.savePaths.map(item => `${item.name}: ${item.path}`).join('\n'));
-            const input = await session.prompt(30000);
-            const selected = config.savePaths.find(item => item.name === input);
-            if (!selected) return session.text(".image_save_notselected");
-            selectedPath = selected.path;
-          } else {
-            selectedPath = selected.path;
-          }
-        } else {
-          await session.send(session.text(".image_save_path_invalid") + '\n' + config.savePaths.map(item => `${item.name}: ${item.path}`).join('\n'));
-          const input = await session.prompt(30000);
-          const selected = config.savePaths.find(item => item.name === input);
-          if (!selected) return session.text(".image_save_notselected");
-          selectedPath = selected.path;
-        }
-      }
-
-      // 处理文件名
-      let safeFilename;
-      if (options.name) {
-        safeFilename = options.name;
-      } else if (!文件名) {
-        safeFilename = generateFilename(session, config);
-      } else {
-        safeFilename = 文件名;
-      }
-      // 保存图片
-      try {
-        await saveImages(urlhselect, selectedPath, safeFilename, config, session, ctx);
-      } catch (error) {
-        ctx.logger.error('保存图片时出错： ' + error.message);
-        await session.send(session.text(`.image_save_error`, [error.message]));
-        return;
-      }
-    });
-
-
-
-  if (config.command_of_get_link) {
-    ctx.command('获取链接 [图片]')
-      .action(async ({ session }, 图片) => {
-
-        const quotemessage = session.quote?.content;
-        let urlhselect;
-
-        // 处理图片源
-        if (quotemessage) {
-          urlhselect = extractUrl(quotemessage);
-
-          loggerinfo('触发回复的目标消息内容： ', quotemessage);
-          if (!urlhselect || urlhselect.length === 0) {
-            await session.send(session.text(".image_save_notfound_image"));
-            return;
-          } else {
-            let imageInfoList = [];
-            for (const url of urlhselect) {
-              try {
-                const imageInfo = await getImageInfoAndBuffer(url, 'temp', ctx); // 使用一个临时文件名
-                imageInfoList.push({ url, type: imageInfo.extension, filename: imageInfo.filename });
-              } catch (error) {
-                ctx.logger.error(`获取图片信息失败: ${error.message}`);
-                await session.send(session.text(".image_save_failed_get_info"));
-                return; // 只要有一个失败就直接返回
-              }
-            }
-
-            // 构造返回消息
-            let message = "图片信息:\n";
-            for (const info of imageInfoList) {
-              message += `URL: ${info.url}\nType: ${info.type}\nFilename: ${info.filename}\n\n`;
-            }
-            await session.send(message);
-            return;
-          }
-        } else if (图片) {
-          urlhselect = extractUrl(图片);
-
-          loggerinfo('用户直接输入的图片内容为： ', urlhselect);
-          if (!urlhselect || urlhselect.length === 0) {
-            await session.send(session.text(".image_save_notfound_image"));
-            return;
-          } else {
-            let imageInfoList = [];
-            for (const url of urlhselect) {
-              try {
-                const imageInfo = await getImageInfoAndBuffer(url, 'temp', ctx); // 使用一个临时文件名
-                imageInfoList.push({ url, type: imageInfo.extension, filename: imageInfo.filename });
-              } catch (error) {
-                ctx.logger.error(`获取图片信息失败: ${error.message}`);
-                await session.send(session.text(".image_save_failed_get_info"));
-                return; // 只要有一个失败就直接返回
-              }
-            }
-
-            // 构造返回消息
-            let message = "图片信息:\n";
-            for (const info of imageInfoList) {
-              message += `URL: ${info.url}\nType: ${info.type}\nFilename: ${info.filename}\n\n`;
-            }
-            await session.send(message);
-            return;
-          }
-        } else {
-          await session.send(session.text(".image_save_waitinput"));
-          const image = await session.prompt(30000);
-          urlhselect = extractUrl(image);
-
-          loggerinfo('用户输入： ', image);
-          if (!urlhselect || urlhselect.length === 0) {
-            await session.send(session.text(".image_save_invalidimage"));
-            return;
-          } else {
-            let imageInfoList = [];
-            for (const url of urlhselect) {
-              try {
-                const imageInfo = await getImageInfoAndBuffer(url, 'temp', ctx); // 使用一个临时文件名
-                imageInfoList.push({ url, type: imageInfo.extension, filename: imageInfo.filename });
-              } catch (error) {
-                ctx.logger.error(`获取图片信息失败: ${error.message}`);
-                await session.send(session.text(".image_save_failed_get_info"));
-                return; // 只要有一个失败就直接返回
-              }
-            }
-
-            // 构造返回消息
-            let message = "图片信息:\n";
-            for (const info of imageInfoList) {
-              message += `URL: ${info.url}\nType: ${info.type}\nFilename: ${info.filename}\n\n`;
-            }
-            await session.send(message);
-            return;
-          }
-        }
-      });
-
-  }
-
-
-  async function saveImages(urls, selectedPath, safeFilename, config, session, ctx) {
-    let firstMessageSent = false;
-    let duplicateMessages = [];
-
-    for (let i = 0; i < urls.length; i++) {
-      let url = urls[i];
-      try {
-        const { buffer, extension } = await getImageInfoAndBuffer(url, safeFilename, ctx);
-        if (disposed) return;
-
-        let fileRoot = path.join(selectedPath, safeFilename);
-        let fileExt = `${extension}`; // 使用检测到的后缀
-        let targetPath = `${fileRoot}${fileExt}`;
-        let index = 0;
-
-        loggerinfo('提取到的图片链接：', url);
-
-        try {
-          if (buffer.byteLength === 0) throw new Error('下载的数据为空');
-          if (config.checkDuplicate) {
-            const saved = await writeUnique(buffer, i => fileRoot + (i ? '(' + i + ')' : '') + fileExt);
-            targetPath = saved.target;
-            index = saved.index;
-          } else {
-            await fs.promises.writeFile(targetPath, buffer);
-          }
-
-          if (index > 0) {
-            duplicateMessages.push(session.text(`.image_save_rename`, [safeFilename, index, fileExt]));
-          } else {
-            if (!firstMessageSent) {
-              if (config.showSavePath) {
-                await session.send(session.text(`.image_save_location`, [targetPath]));
-              } else {
-                await session.send(session.text(`.image_save_success`));
-              }
-              firstMessageSent = true;
-            }
-          }
-        } catch (error) {
-          ctx.logger.error('保存图片时出错： ' + error.message);
-          await session.send(session.text(`.image_save_error`, [error.message]));
-        }
-
-      } catch (error) {
-        ctx.logger.error('获取图片信息失败： ' + error.message);
-        await session.send(session.text(`.image_save_error`, [error.message]));
-      }
-
-    }
-
-    if (duplicateMessages.length > 0) {
-      await session.send(duplicateMessages.join('\n'));
-    }
-  }
-
-  if (config.autosavePics) {
-    const records = new ImageRecords(path.join(ctx.baseDir, 'data', 'image-save-path', 'image-hash-records.json'));
-    ctx.on('dispose', () => records.dispose());
-    ctx.middleware(async (session, next) => {
-      const channelId = session.channelId;
-      const groupConfig = config.groupListmapping.find(group => group.groupList === channelId && group.enable);
-
-      if (!groupConfig) {
-        return next();
-      }
-
-      const userMessagePic = session.content;
-      const imageLinks = extractUrl(userMessagePic);
-      if (!imageLinks || !imageLinks?.length) {
-        return next();
-      }
-      if (imageLinks?.length > 0) {
-        loggerinfo(`收到图片消息，提取到链接：\n${imageLinks}`);
-      }
-      for (const link of imageLinks) {
-        if (disposed) break;
-        try {
-          const { buffer, filename } = await getImageInfoAndBuffer(link, generateFilename(session, config), ctx);
-          const target = await records.observe(session.platform, channelId, groupConfig.defaultsavepath, filename, buffer, groupConfig.count);
-          if (target) loggerinfo('图片已保存到：' + target);
-        } catch (error) {
-          ctx.logger.error('处理图片失败', error);
-        }
-      }
-
-      return next();
-    });
-  }
-
-
+  registerCommands(ctx, config, {
+    debug(message) {
+      if (config.debugLogging) ctx.logger.info(message);
+    },
+    warn: message => ctx.logger.warn(message),
+    error: (message, error) => ctx.logger.error(message, error),
+  });
 }

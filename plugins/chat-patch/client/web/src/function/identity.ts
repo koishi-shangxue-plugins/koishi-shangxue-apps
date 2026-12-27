@@ -175,7 +175,7 @@ export async function resolveGroupIdentity(
     name: eventName,
     avatar: eventAvatar || generatedAvatar,
     channelType: msg.channel_type,
-  }).catch(() => null)
+  }).catch((): null => null)
   const cached = getObject(cacheResult)
   const cachedName = getString(cached.name)
   const cachedAvatar = hasUsableAvatar(cached.avatar)
@@ -281,7 +281,7 @@ export async function fetchUserIdentity(
       channelId: channelId || undefined,
       name: senderName,
       avatar: senderAvatar,
-    }).catch(() => null)
+    }).catch((): null => null)
     const root = getObject(data)
     const name = getString(root.name)
       || getString(root.nick)

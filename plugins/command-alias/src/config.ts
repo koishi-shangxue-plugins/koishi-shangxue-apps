@@ -12,10 +12,13 @@ export interface Config {
   permissionMode: PermissionMode
   authorityThreshold: number
   overrideCommands: string
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.loggerinfo ?? false }), true).hidden(),
   Schema.object({
     enabled: Schema.boolean().default(true).description('是否启用指令别名功能'),
     baseCommand: Schema.string().default('指令别名').description('别名管理指令的根指令'),
@@ -38,6 +41,6 @@ export const Config: Schema<Config> = Schema.intersect([
       .description('覆盖【指令别名.可用指令】指令输出：每行一个指令；留空时输出全部真实指令'),
   }).description('覆盖指令输出'),
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('调试日志开关').experimental(),
+    debugLogging: Schema.boolean().default(false).description('调试日志开关').experimental(),
   }).description('调试设置'),
 ])

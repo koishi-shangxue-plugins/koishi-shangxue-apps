@@ -105,6 +105,9 @@ export const usage = `
 ---
 `;
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consolelog: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consolelog != null ? { debugLogging: data.consolelog } : {}, true).hidden(),
     Schema.object({
         commandName: Schema.string().default("qqqbot").description("父级指令的名称"),
         logincommandName: Schema.string().default("登录").description("`登录`的指令名称"),
@@ -133,7 +136,7 @@ export const Config = Schema.intersect([
     Schema.object({
         QQQ: Schema.boolean().default(true).description("启用域名大写 以绕过QQ的URL消息限制<br>关闭 则直接发送 原始链接。"),
         rawmarkdown: Schema.boolean().default(false).description("原生markdown回复"),
-        consolelog: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
+        debugLogging: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
     }).description('日志调试选项'),
 ])
 
@@ -146,7 +149,7 @@ export interface Logs {
 export function apply(ctx: Context & { qrcode?: QRCode }, config: Config) {
     const logger = ctx.logger(name)
     const logs: Logs = {
-        info(message) { if (config.consolelog) logger.info(message) },
+        info(message) { if (config.debugLogging) logger.info(message) },
         error(message) { logger.error(message) },
     }
     const logins = new Logins(ctx)

@@ -9,12 +9,15 @@ export interface Config {
   baseUrl: string
   rooms: RoomConfig[]
   autoAcceptGuildRequest: boolean
-  loggerinfo: boolean
+  debugLogging: boolean
   reconnectDelay: number
   historyLimit: number
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     nick: Schema.string().pattern(/^[A-Za-z0-9_]{1,24}$/).default('Bot_of_Koishi').description('默认昵称'),
     baseUrl: Schema.string().default('https://hack.chat').role('link').description('hack.chat 服务地址'),
@@ -34,6 +37,6 @@ export const Config: Schema<Config> = Schema.intersect([
   }).description('进阶配置'),
   Schema.object({
     reconnectDelay: Schema.number().min(1).step(1).default(5).description('断线重连间隔（秒）'),
-    loggerinfo: Schema.boolean().default(false).description('调试日志开关').experimental(),
+    debugLogging: Schema.boolean().default(false).description('调试日志开关').experimental(),
   }).description('调试配置'),
 ])

@@ -26,7 +26,7 @@ export class WsServer {
   public readonly wsServer: WebSocketServer
   private disposed = false
 
-  constructor(private readonly ctx: Context, port: number, logger: Logger) {
+  constructor(private readonly ctx: Context, port: number, logger: Logger, private readonly debug: (message: string, ...args: unknown[]) => void) {
     this.logger = logger
 
     this.wsServer = new WebSocketServer({ port: port })
@@ -37,7 +37,7 @@ export class WsServer {
       // 生成唯一的标识符
       const clientId = uuidv4()
 
-      this.logger.info('新的 WebSocket 连接已建立，标识符为:', clientId)
+      this.debug('新的 WebSocket 连接已建立，标识符为:', clientId)
 
       // 存储客户端
       this.clients.set(clientId, socket)
@@ -61,7 +61,7 @@ export class WsServer {
 
     ctx.on('dispose', () => {
       this.disposed = true
-      this.logger.debug('ws server closing')
+      this.debug('ws server closing')
       for (const key of this.clientTimers.keys()) this.cancel(key)
       this.relations.clear()
       for (const socket of this.clients.values()) socket.terminate()
@@ -88,7 +88,7 @@ export class WsServer {
   MessageOn(socket: WebSocket) {
     socket.on('message', (Message: string) => {
       if (this.disposed || socket.readyState !== WebSocket.OPEN) return
-      this.logger.info("收到消息：" + Message)
+      this.debug("收到消息：" + Message)
 
       let data = null
 
@@ -135,8 +135,8 @@ export class WsServer {
       }
 
       // 优先处理绑定关系
-      this.logger.info("收到消息" + JSON.stringify(data))
-      this.logger.info("type: " + data.type)
+      this.debug("收到消息" + JSON.stringify(data))
+      this.debug("type: " + data.type)
       const { clientId, targetId, message, type } = data
       switch (data.type) {
         case "bind":
@@ -212,7 +212,7 @@ export class WsServer {
               targetId,
               message: msg
             }
-            this.logger.info("发送消息：" + JSON.stringify(sendData))
+            this.debug("发送消息：" + JSON.stringify(sendData))
             client.send(JSON.stringify(sendData))
           }
           break
@@ -278,7 +278,7 @@ export class WsServer {
             if (this.clientTimers.has(clientId + "-" + data.channel)) {
               // A通道计时器尚未工作完毕, 清除计时器且发送清除APP队列消息，延迟150ms重新发送新数据
               // 新消息覆盖旧消息逻辑
-              this.logger.info(
+              this.debug(
                 "通道" +
                 data.channel +
                 "覆盖消息发送中，总消息数：" +
@@ -342,7 +342,7 @@ export class WsServer {
                 timeSpace,
                 data.channel
               )
-              this.logger.info(
+              this.debug(
                 "通道" +
                 data.channel +
                 "消息发送中，总消息数：" +
@@ -352,7 +352,7 @@ export class WsServer {
               )
             }
           } else {
-            this.logger.info(`未找到匹配的客户端，clientId: ${clientId}`)
+            this.debug(`未找到匹配的客户端，clientId: ${clientId}`)
             const sendData = {
               clientId,
               targetId,
@@ -401,7 +401,7 @@ export class WsServer {
   private CloseOn(socket: WebSocket, clientId: string) {
     socket.on('close', () => {
       if (!this.clients.delete(clientId)) return
-      this.logger.info('WebSocket 连接已关闭')
+      this.debug('WebSocket 连接已关闭')
       this.cancelClient(clientId)
       this.relations.forEach((value, key) => {
         if (key === clientId) {
@@ -417,7 +417,7 @@ export class WsServer {
           if (appClient?.readyState === WebSocket.OPEN) appClient.send(JSON.stringify(data))
           appClient?.close() // 关闭当前 WebSocket 连接
           this.relations.delete(key) // 清除关系
-          this.logger.info("对方掉线，关闭" + appid)
+          this.debug("对方掉线，关闭" + appid)
         }
         else if (value === clientId) {
           // app断开 通知网页
@@ -431,10 +431,10 @@ export class WsServer {
           if (webClient?.readyState === WebSocket.OPEN) webClient.send(JSON.stringify(data))
           webClient?.close() // 关闭当前 WebSocket 连接
           this.relations.delete(key) // 清除关系
-          this.logger.info("对方掉线，关闭" + clientId)
+          this.debug("对方掉线，关闭" + clientId)
         }
       })
-      this.logger.info("已清除" + clientId + " ,当前size: " + this.clients.size)
+      this.debug("已清除" + clientId + " ,当前size: " + this.clients.size)
     })
   }
 

@@ -59,7 +59,7 @@ export function registerSearch(ctx: Context, config: Config, root: string, store
             await page.setViewport({ width: 1080, height: 1920 });
             await page.setContent(template);
             // 将关键词按纯文本写入，保留特殊字符。
-            await page.evaluate((words, fontSize) => {
+            await page.evaluate((words: string[], fontSize: number) => {
               const item = document.querySelector<HTMLTemplateElement>('#item')!;
               for (const word of words) {
                 const node = item.content.firstElementChild!.cloneNode(true) as HTMLElement;

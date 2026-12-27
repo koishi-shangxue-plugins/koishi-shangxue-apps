@@ -79,7 +79,7 @@ export interface Config {
   queueLimit: number
   pushLifetime: number
   maxRetries: number
-  loggerinfo: boolean
+  debugLogging: boolean
   // 是否启用自动推送
   enableAutoPush: boolean
   // 推送的动态类型过滤
@@ -95,34 +95,48 @@ export interface Config {
   }
 }
 
-export const Config: Schema<Config> = Schema.object({
-  enableAutoPush: Schema.boolean().default(true).description('启用自动推送'),
-  queueLimit: Schema.number().min(1).max(2000).step(1).default(256).description('单个机器人最多等待推送的条数，满时保留已排队的推送'),
-  pushLifetime: Schema.number().min(1).max(1440).step(1).default(10).description('推送有效期（分钟），机器人离线时最多等待至过期'),
-  maxRetries: Schema.number().min(0).max(5).step(1).default(2).description('发送失败后的重试次数，离线等待不消耗次数'),
-  loggerinfo: Schema.boolean().default(false).description('输出推送队列调试日志'),
-  pushTypes: Schema.array(Schema.union([
-    Schema.const('视频动态 (DYNAMIC_TYPE_AV)' as const),
-    Schema.const('图片动态 (DYNAMIC_TYPE_DRAW)' as const),
-    Schema.const('文字动态 (DYNAMIC_TYPE_WORD)' as const),
-    Schema.const('专栏动态 (DYNAMIC_TYPE_ARTICLE)' as const),
-    Schema.const('直播动态 (DYNAMIC_TYPE_LIVE_RCMD)' as const),
-    Schema.const('转发动态 (DYNAMIC_TYPE_FORWARD)' as const),
-    Schema.const('番剧动态 (DYNAMIC_TYPE_PGC)' as const),
-    Schema.const('合集动态 (DYNAMIC_TYPE_UGC_SEASON)' as const)
-  ])).role('checkbox').default([
-    "视频动态 (DYNAMIC_TYPE_AV)",
-    "图片动态 (DYNAMIC_TYPE_DRAW)",
-    "文字动态 (DYNAMIC_TYPE_WORD)",
-    "专栏动态 (DYNAMIC_TYPE_ARTICLE)",
-    "直播动态 (DYNAMIC_TYPE_LIVE_RCMD)"
-  ] as DynamicType[]).description('推送的动态类型'),
-  messageTemplate: Schema.object({
-    showCover: Schema.boolean().default(true).description('显示封面图'),
-    showFullText: Schema.boolean().default(false).description('显示完整文本'),
-    textLimit: Schema.number().min(50).max(500).default(200).description('文本截断长度')
-  }).description('消息模板设置')
-})
+export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+  Schema.object({
+    enableAutoPush: Schema.boolean().default(true).description('启用自动推送'),
+    queueLimit: Schema.number().min(1).max(2000).step(1).default(256).description('单个机器人最多等待推送的条数，满时保留已排队的推送'),
+    pushLifetime: Schema.number().min(1).max(1440).step(1).default(10).description('推送有效期（分钟），机器人离线时最多等待至过期'),
+    maxRetries: Schema.number().min(0).max(5).step(1).default(2).description('发送失败后的重试次数，离线等待不消耗次数'),
+    debugLogging: Schema.boolean().default(false).description('输出推送队列调试日志'),
+    pushTypes: Schema.array(Schema.union([
+      Schema.const('视频动态 (DYNAMIC_TYPE_AV)' as const),
+      Schema.const('图片动态 (DYNAMIC_TYPE_DRAW)' as const),
+      Schema.const('文字动态 (DYNAMIC_TYPE_WORD)' as const),
+      Schema.const('专栏动态 (DYNAMIC_TYPE_ARTICLE)' as const),
+      Schema.const('直播动态 (DYNAMIC_TYPE_LIVE_RCMD)' as const),
+      Schema.const('转发动态 (DYNAMIC_TYPE_FORWARD)' as const),
+      Schema.const('番剧动态 (DYNAMIC_TYPE_PGC)' as const),
+      Schema.const('合集动态 (DYNAMIC_TYPE_UGC_SEASON)' as const)
+    ])).role('checkbox').default([
+      "视频动态 (DYNAMIC_TYPE_AV)",
+      "图片动态 (DYNAMIC_TYPE_DRAW)",
+      "文字动态 (DYNAMIC_TYPE_WORD)",
+      "专栏动态 (DYNAMIC_TYPE_ARTICLE)",
+      "直播动态 (DYNAMIC_TYPE_LIVE_RCMD)"
+    ] as DynamicType[]).description('推送的动态类型'),
+    messageTemplate: Schema.object({
+      showCover: Schema.boolean().default(true).description('显示封面图'),
+      showFullText: Schema.boolean().default(false).description('显示完整文本'),
+      textLimit: Schema.number().min(50).max(500).default(200).description('文本截断长度')
+    }).description('消息模板设置')
+  }),
+])
+
+function biliFailure(error: unknown) {
+  if (error && typeof error === 'object') {
+    const biliCode = 'biliCode' in error ? error.biliCode : undefined
+    if ('message' in error) return { biliCode, message: String(error.message) }
+    return { biliCode, message: '请求失败' }
+  }
+  return { biliCode: undefined, message: String(error) }
+}
 
 export function apply(ctx: Context, config: Config) {
   const store = new Subscriptions(path.resolve(ctx.baseDir, 'data', name, 'subscriptionsv2.json'))
@@ -178,7 +192,7 @@ export function apply(ctx: Context, config: Config) {
         online: target => !!onlineBot(target),
         send: sendToChannel,
         warn: message => ctx.logger.warn(message),
-        debug: message => { if (config.loggerinfo) ctx.logger.info(message) },
+        debug: message => { if (config.debugLogging) ctx.logger.info(message) },
       })
       ctx.on('bilibili/dynamic-update', (data: DynamicEventData) => {
         if (!actualPushTypes.includes(data.type)) return
@@ -352,7 +366,8 @@ export function apply(ctx: Context, config: Config) {
             if (success) {
               return `✅ 成功关注UID为 ${uid} 的UP主`
             }
-          } catch (followError) {
+          } catch (reason) {
+            const followError = biliFailure(reason)
             // 检查是否是已经关注的错误
             if (followError.biliCode === 22014) {
               return `ℹ️ 已经关注，无需重复关注`
@@ -365,7 +380,7 @@ export function apply(ctx: Context, config: Config) {
 
         } catch (error) {
           ctx.logger.error('关注UP主失败:', error)
-          return `关注失败: ${error.message}`
+          return `关注失败: ${error instanceof Error ? error.message : String(error)}`
         }
       })
 
@@ -395,7 +410,8 @@ export function apply(ctx: Context, config: Config) {
               // 获取用户信息以显示用户名
               return `✅ 成功取消关注UID为 ${uid} 的UP主`
             }
-          } catch (unfollowError) {
+          } catch (reason) {
+            const unfollowError = biliFailure(reason)
             if (unfollowError.biliCode === 22015 || unfollowError.message.includes('未关注')) {
               return `ℹ️ 未关注该用户，无需取消关注`
             }
@@ -407,7 +423,7 @@ export function apply(ctx: Context, config: Config) {
 
         } catch (error) {
           ctx.logger.error('取消关注UP主失败:', error)
-          return `取消关注失败: ${error.message}`
+          return `取消关注失败: ${error instanceof Error ? error.message : String(error)}`
         }
       })
 
@@ -437,7 +453,7 @@ export function apply(ctx: Context, config: Config) {
             const liveSummary = bilibiliBot.internal.getCurrentLiveUsersSummary()
             result += `\n📺 当前直播数量: ${liveSummary.length}个\n`
             if (liveSummary.length > 0) {
-              result += `最近更新: ${new Date(Math.max(...liveSummary.map(s => s.timestamp))).toLocaleString()}\n`
+              result += `最近更新: ${new Date(Math.max(...liveSummary.map((s: { timestamp: number }) => s.timestamp))).toLocaleString()}\n`
             }
           }
 
@@ -452,7 +468,7 @@ export function apply(ctx: Context, config: Config) {
 
         } catch (error) {
           ctx.logger.error('获取监听状态失败:', error)
-          return `获取状态失败: ${error.message}`
+          return `获取状态失败: ${error instanceof Error ? error.message : String(error)}`
         }
       })
 

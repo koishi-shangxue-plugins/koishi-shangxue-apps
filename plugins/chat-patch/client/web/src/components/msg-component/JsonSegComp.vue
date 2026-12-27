@@ -25,15 +25,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue'
+import { computed, type Component } from 'vue'
 import { openLink } from '../../function/utils/appUtil'
 
-const comps = import.meta.glob('./jsonComp/*.vue', {
+const comps = import.meta.glob<Component>('./jsonComp/*.vue', {
     eager: true,
     import: 'default',
 })
 
-const cardComponentMap = {
+const cardComponentMap: Record<string, Component> = {
     'com.tencent.tuwen.lua': comps['./jsonComp/Tuwen.lua.vue'],
     'com.tencent.mannounce': comps['./jsonComp/Mannounce.vue'],
     'com.tencent.miniapp.lua': comps['./jsonComp/Miniapp.lua.vue'],
@@ -55,8 +55,8 @@ let id = ''
 
 try {
     json = JSON.parse(data)
-    if (json && typeof (json as any).app === 'string') {
-        id = (json as any).app
+    if (json && typeof json === 'object' && 'app' in json && typeof json.app === 'string') {
+        id = json.app
     }
 } catch {
     json = null

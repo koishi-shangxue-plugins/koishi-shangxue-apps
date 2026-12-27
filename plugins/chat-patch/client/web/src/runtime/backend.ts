@@ -108,7 +108,7 @@ export const backend = {
      */
     async init() {
         const $t = i18n.global.t
-        if (window.electron != undefined) {
+        if (window.electron?.ipcRenderer) {
             this.type = 'electron';
             this.function = window.electron.ipcRenderer;
             this.listener = window.electron.ipcRenderer.on;
@@ -149,10 +149,16 @@ export const backend = {
             let version = ''
 
             // 优先使用 navigator.userAgentData（Chrome / Edge / Android）
-            if ((navigator as any).userAgentData) {
-                os = (navigator as any).userAgentData.platform || os
+            const { userAgentData } = navigator as Navigator & {
+                userAgentData?: {
+                    platform?: string
+                    getHighEntropyValues(keys: string[]): Promise<{ platformVersion?: string }>
+                }
+            }
+            if (userAgentData) {
+                os = userAgentData.platform || os
                 try {
-                    const highEntropy = await (navigator as any).userAgentData.getHighEntropyValues(['platformVersion'])
+                    const highEntropy = await userAgentData.getHighEntropyValues(['platformVersion'])
                     version = highEntropy.platformVersion || version
                 } catch (e) {
                     // 如果获取失败，保持 Unknown

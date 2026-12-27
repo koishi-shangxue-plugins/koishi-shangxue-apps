@@ -39,13 +39,13 @@
 </template>
 
 <script setup lang="ts">
-type IUser = any
+import type { TooltipUser, VUserTooltipBinding } from '../../function/tooltip'
 
 const { user: userProp } = defineProps<{
-    user: IUser | number | (() => IUser | number)
+    user: VUserTooltipBinding
 }>()
 
-let userInfo: IUser | number
+let userInfo: TooltipUser | number
 if (typeof userProp === 'function') {
     userInfo = userProp()
 } else {

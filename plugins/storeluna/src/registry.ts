@@ -4,6 +4,13 @@ import type { Config } from './index';
 import type { Requests } from './requests';
 import { calculatePackageScore } from './scoring';
 
+interface RegistryPerson { name?: string; email?: string; url?: string }
+interface SearchResult {
+  package: { name: string }
+  downloads?: { all?: number; lastMonth?: number }
+  dependents?: number
+}
+
 interface RegistryLog {
   debug(message: string): void;
   info(message: string): void;
@@ -135,14 +142,14 @@ export function createRegistry(config: Config, requests: Requests, log: Registry
         username: versionInfo._npmUser?.name || ''
       };
 
-      const maintainers = (pkgData.maintainers || []).map((maintainer) => ({
+      const maintainers = (pkgData.maintainers || []).map((maintainer: RegistryPerson) => ({
         name: maintainer.name || '',
         email: maintainer.email || '',
         username: maintainer.name || ''
       }));
 
       const contributors = Array.isArray(versionInfo.contributors) ? versionInfo.contributors.map(
-        (contributor) => {
+        (contributor: RegistryPerson | string) => {
           if (typeof contributor === 'string') {
             return { name: contributor }
           }
@@ -294,7 +301,7 @@ export function createRegistry(config: Config, requests: Requests, log: Registry
         totalPackages = data.total;
       }
 
-      const results = data.objects || [];
+      const results: SearchResult[] = Array.isArray(data.objects) ? data.objects : [];
       if (!results.length) break;
 
       // 过滤出有效的包
@@ -327,7 +334,7 @@ export function createRegistry(config: Config, requests: Requests, log: Registry
       plugins.push(...validResults);
 
       fromOffset += results.length;
-      if (config.progressinfo) {
+      if (config.progressLogging) {
         log.info(`进度: ${fromOffset}/${totalPackages} | 已收录: ${plugins.length}`);
       }
 

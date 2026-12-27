@@ -7,50 +7,39 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
 import { send, useContext } from '@koishijs/client'
+import { isRecord, requestConsole } from './bridge'
+import type { SatoriGatewayPayload } from '../../src/types'
 
 const frameRef = ref<HTMLIFrameElement | null>(null)
 const frameSrc = ref('')
 const ctx = useContext()
 let disposeBackendEvent: (() => void) | undefined
 
-function getObject(value: unknown): Record<string, unknown> {
-  return typeof value === 'object' && value !== null ? value as Record<string, unknown> : {}
-}
-
-function getString(value: unknown): string {
-  return typeof value === 'string' ? value : ''
-}
-
 function post(payload: Record<string, unknown>) {
-  frameRef.value?.contentWindow?.postMessage(payload, '*')
+  frameRef.value?.contentWindow?.postMessage(payload, window.location.origin)
 }
 
-function sendBootstrap() {
-  void send('chat-patch/bootstrap').then((res) => {
-    const data = getObject(res)
-    const basePath = getString(data.basePath) || '/chat-patch'
-    frameSrc.value = `${basePath}/web/`
-    post({
-      source: 'chat-patch-bootstrap',
-      payload: data,
-    })
-  })
-}
-
-async function handleMessage(event: MessageEvent) {
-  const data = getObject(event.data)
-  const source = getString(data.source)
-  if (source === 'chat-patch-ready') {
-    sendBootstrap()
+async function handleMessage(event: MessageEvent<unknown>) {
+  if (event.origin !== window.location.origin || event.source !== frameRef.value?.contentWindow) return
+  const data = event.data
+  if (!isRecord(data)) return
+  if (data.source === 'chat-patch-ready') {
+    try {
+      const payload = await send('chat-patch/bootstrap')
+      if (!payload || !frameRef.value) throw new Error('控制台尚未连接')
+      frameSrc.value = (payload.basePath || '/chat-patch') + '/web/'
+      post({ source: 'chat-patch-bootstrap', payload })
+    } catch (error) {
+      post({ source: 'chat-patch-bootstrap-error', error: String(error) })
+    }
     return
   }
-  if (source !== 'chat-patch-request') return
+  if (data.source !== 'chat-patch-request' || typeof data.method !== 'string') return
+  if (typeof data.id !== 'string' && typeof data.id !== 'number') return
 
-  const id = getString(data.id)
-  const method = getString(data.method)
-  const params = getObject(data.params)
+  const id = String(data.id)
   try {
-    const payload = await send(`chat-patch/${method}`, params)
+    const payload = await requestConsole(data.method, isRecord(data.params) ? data.params : {})
     post({ source: 'chat-patch-response', id, ok: true, payload })
   } catch (error) {
     post({ source: 'chat-patch-response', id, ok: false, error: String(error) })
@@ -59,8 +48,8 @@ async function handleMessage(event: MessageEvent) {
 
 onMounted(() => {
   window.addEventListener('message', handleMessage)
-  disposeBackendEvent = ctx.on('chat-patch/event', (payload) => {
-    post({ source: 'chat-patch-event', payload: getObject(payload) })
+  disposeBackendEvent = ctx.on('chat-patch/event', (payload: SatoriGatewayPayload) => {
+    post({ source: 'chat-patch-event', payload })
   })
   // 开发与生产都走 Koishi 服务端；开发时该路由由 Koishi 自己的 Vite 转换源码
   frameSrc.value = '/chat-patch/web/'

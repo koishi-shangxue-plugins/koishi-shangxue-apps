@@ -20,7 +20,7 @@ export interface Config {
   apiParams_generations: Record<string, string>
   apiParams_edits: Record<string, string>
   customCommands: Command[]
-  loggerinfo: boolean
+  debugLogging: boolean
   monetaryCommands: boolean
   currency: string
   monetaryCost: number
@@ -38,6 +38,9 @@ export interface Config {
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     basename: Schema.string().default("imagen").description("父级指令名称"),
     parentCommandEnabled: Schema.boolean().default(true).description("启用父级指令交互绘图：可交互输入图片和自定义提示词"),
@@ -100,7 +103,7 @@ export const Config: Schema<Config> = Schema.intersect([
 
 
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description("日志调试模式"),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式"),
   }).description("调试设置"),
 ]) as Schema<Config>
 

@@ -16,7 +16,7 @@ export interface Config {
   maxlist: number
   resolvetimeout: number
   extraWaitTimeout: number
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 // 页面实例类型

@@ -110,7 +110,7 @@ export function registerMiddleware(ctx: Context, config: Config, root: string, s
 
   const unescapeHtml = (str: string = '') => {
     return str.replace(/&amp;|&lt;|&gt;|&quot;|&#039;/g, (match) => {
-      const unescapeMap = {
+      const unescapeMap: Record<string, string> = {
         '&amp;': '&',
         '&lt;': '<',
         '&gt;': '>',

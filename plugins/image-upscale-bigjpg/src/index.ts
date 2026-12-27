@@ -63,7 +63,7 @@ export interface Config {
   auto_query: boolean;
   auto_query_time: number;
   query_response_mode: 'text' | 'image' | 'raw';
-  loggerinfo: boolean;
+  debugLogging: boolean;
   wait_text_tip: string;
   bigjpg_style: 'art' | 'photo';
   bigjpg_noise: '-1' | '0' | '1' | '2' | '3';
@@ -71,6 +71,9 @@ export interface Config {
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    data => ({ debugLogging: data.debugLogging ?? data.loggerinfo ?? false }), true).hidden(),
   Schema.object({
     apiKeys: Schema.array(Schema.string()).description('API 密钥列表（支持多个）').required(),
     timeout: Schema.number().description('等待上传图片的超时时间（单位：秒）').default(30).min(5).max(90),
@@ -106,7 +109,7 @@ export const Config: Schema<Config> = Schema.intersect([
     ]).role('radio').default('text'),
   }).description('返回设置'),
   Schema.object({
-    loggerinfo: Schema.boolean().default(false).description('日志调试模式'),
+    debugLogging: Schema.boolean().default(false).description('日志调试模式'),
   }).description('调试设置'),
 ]);
 
@@ -146,7 +149,7 @@ export function apply(ctx: Context, config: Config) {
   });
 
   function logInfo(message: string) {
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       ctx.logger.info(message);
     }
   }

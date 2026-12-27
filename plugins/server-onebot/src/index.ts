@@ -60,10 +60,13 @@ export interface Config {
   textImageLayout?: TextImageLayout
   idQueries?: boolean
   statuscommand: boolean
-  loggerinfo: boolean
+  debugLogging: boolean
 }
 
 export const Config: Schema<Config> = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
   Schema.object({
     selfId: Schema.string().description('OneBot 服务对外显示的数字账号<br>用于转发给其他 OneBot 后端时显示。').pattern(/^(?:[1-9]\d{4,13})$/).required(),
     selfname: Schema.string().description('机器人的名称<br>用于转发给其他 OneBot 后端时显示。').default('Bot of Koishi'),
@@ -120,7 +123,7 @@ export const Config: Schema<Config> = Schema.intersect([
       interval: Schema.number().default(5000).description('心跳间隔 (毫秒)'),
     }).description('心跳设置'),
     statuscommand: Schema.boolean().default(false).description("注册状态指令"),
-    loggerinfo: Schema.boolean().default(false).description("日志调试模式 `提issue时请开启此项，并付上完整日志`").experimental(),
+    debugLogging: Schema.boolean().default(false).description("日志调试模式 `提issue时请开启此项，并付上完整日志`").experimental(),
   })
 ])
 
@@ -129,7 +132,7 @@ export function apply(ctx: Context, config: Config) {
   // Socket close callbacks may fire after Koishi has disposed the context.
   const logger = ctx.logger
   logInfo = (message: any, ...args: any[]) => {
-    if (config.loggerinfo) {
+    if (config.debugLogging) {
       logger.info(message, ...args);
     }
   };

@@ -37,12 +37,12 @@ export function createHackChatLogger(ctx: Context, config: Config, scope = 'adap
 
   return {
     debug(...args: unknown[]) {
-      if (config.loggerinfo) {
+      if (config.debugLogging) {
         logger.info(prefix, ...args)
       }
     },
     info(...args: unknown[]) {
-      if (config.loggerinfo) {
+      if (config.debugLogging) {
         logger.info(prefix, ...args)
       }
     },

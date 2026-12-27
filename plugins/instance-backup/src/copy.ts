@@ -28,9 +28,20 @@ export async function isCompanion(file: string) {
   }
 }
 
+export const sqliteRequirement = 'SQLite 在线备份需要 Node.js 22.16+（22.x）或 23.8+，并启用 node:sqlite'
+
+export function getSqlite() {
+  try {
+    const sqlite = process.getBuiltinModule?.('node:sqlite')
+    if (typeof sqlite?.DatabaseSync === 'function' && typeof sqlite.backup === 'function') return sqlite
+  } catch {
+    // 部分运行环境禁用内置 SQLite，普通文件仍可备份。
+  }
+}
+
 async function copySqlite(source: string, target: string, signal?: AbortSignal) {
-  const sqlite = process.getBuiltinModule?.('node:sqlite')
-  if (!sqlite?.backup) throw new Error('SQLite 在线备份需要支持 node:sqlite.backup 的 Node.js 版本，请升级后重试')
+  const sqlite = getSqlite()
+  if (!sqlite) throw new Error(sqliteRequirement)
   const db = new sqlite.DatabaseSync(source, { readOnly: true })
   try {
     await sqlite.backup(db, target, {

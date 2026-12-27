@@ -194,7 +194,7 @@ export class VideoParseService {
       this.logger.warn('请求视频解析 API 失败', error)
     } finally {
       if (waitTipId) {
-        await session.bot.deleteMessage(session.channelId, waitTipId).catch(() => undefined)
+        await session.bot.deleteMessage(session.channelId, waitTipId).catch((): void => {})
       }
     }
 
@@ -219,7 +219,7 @@ export class VideoParseService {
     const messages = buildVideoMessages(this.config, view, target.page, source, videoElement ?? undefined)
     if (messages.length === 0) return false
     if (this.disposed) return false
-    if (this.config.loggerinfofulljson) {
+    if (this.config.debugFullJson) {
       this.logger.debug(messages.map((message) => message.map((element) => element.toString()).join('')).join('\n'))
     }
     const sent = await sendParsedMessages(session, messages, this.config, () => this.disposed)

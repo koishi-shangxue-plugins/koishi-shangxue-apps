@@ -53,8 +53,8 @@ async function queryWeatherPrimary(city: string, config: PluginConfig, ctx: Cont
       return "获取天气信息失败，请检查输入的城市名称是否正确。";
     }
   } catch (error) {
-    logger.error("查询天气信息时发生错误:", error.message);
-    return `查询天气信息时出错: ${error.message}，请稍后重试。`;
+    logger.error("查询天气信息时发生错误:", error instanceof Error ? error.message : String(error));
+    return `查询天气信息时出错: ${error instanceof Error ? error.message : String(error)}，请稍后重试。`;
   }
 }
 async function queryWeatherSecondary(city: string, ctx: Context, codes: Map<string, string>) {

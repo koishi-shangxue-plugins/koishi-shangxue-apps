@@ -1,6 +1,7 @@
 import { ImageSource } from 'koishi-plugin-booru';
 import type { Context } from 'koishi';
-import { Schema, Logger } from 'koishi';
+import { Schema } from 'koishi';
+import { createDownloader } from './images';
 
 
 
@@ -66,6 +67,9 @@ booru -l &lt;标签&gt;
 `;
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ consoleinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.consoleinfo != null ? { debugLogging: data.consoleinfo } : {}, true).hidden(),
   Schema.object({
     APItable: Schema.array(
       Schema.object({
@@ -75,7 +79,11 @@ export const Config = Schema.intersect([
         // tags: Schema.array(Schema.string()).default([]).description('支持的标签'),
       })
     ).role('table').description('多图源配置表'),
-    consoleinfo: Schema.boolean().default(false).description('日志调试模式'),
+    maxCount: Schema.natural().min(1).max(20).default(5).description('单次最多获取的图片数'),
+    concurrency: Schema.natural().min(1).max(8).default(3).description('所有图源共用的并发数'),
+    timeout: Schema.natural().min(1000).max(60000).default(10000).role('ms').description('单次请求超时'),
+    maxSizeMB: Schema.natural().min(1).max(32).default(8).description('单张图片大小上限（MiB）'),
+    debugLogging: Schema.boolean().default(false).description('日志调试模式'),
     UserInfoCommand: Schema.string().description('图源标签').default("booru"),
   }),
 ]);
@@ -83,15 +91,16 @@ export const Config = Schema.intersect([
 export type PluginConfig = ReturnType<typeof Config>;
 
 export const apply = (ctx: Context, config: PluginConfig) => {
-  const loggerinfo = (message) => {
-    if (config.consoleinfo) {
+  const download = createDownloader(ctx, config);
+  const loggerinfo = (message: string) => {
+    if (config.debugLogging) {
       ctx.logger.info(message);
     }
   };
 
   // 添加中间件，记录用户信息
   ctx.middleware((session, next) => {
-    if (config.consoleinfo) {
+    if (config.debugLogging) {
       const content = session.stripped.content.trim();
       if (content.includes(config.UserInfoCommand)) {
         ctx.logger.info(`[User Info] User ID: ${session.userId}, User Name: ${session.username}, Content: ${content}`);
@@ -109,67 +118,28 @@ export const apply = (ctx: Context, config: PluginConfig) => {
     }
 
     async get(query: ImageSource.Query) {
-      try {
-        const count = query.count || 1;
-        loggerinfo(`[${this.config.label}] 开始请求 ${count} 张图片`);
-
-        // 创建多个并发的请求
-        const requests = Array.from({ length: count }, (_, i) => {
-          loggerinfo(`[${this.config.label}] 正在请求第 ${i + 1} 张图片`);
-          return this.ctx.http.get(this.config.APIurl)
-            .then(response => {
-              loggerinfo(`[${this.config.label}] 第 ${i + 1} 张图片获取成功`);
-              return {
-                urls: {
-                  original: this.parseImageUrl(response),
-                },
-                pageUrl: this.parsePageUrl(response),
-                nsfw: this.checkNSFW(response),
-              };
-            })
-            .catch(error => {
-              this.ctx.logger.error(`[${this.config.label}] 第 ${i + 1} 张图片失败: ${error.message}`);
-              return null; // 返回 null 表示请求失败
-            });
-        });
-
-        // 等待所有请求完成
-        const images = await Promise.all(requests);
-
-        // 过滤掉失败的请求
-        const successfulImages = images.filter(image => image !== null);
-
-        loggerinfo(`[${this.config.label}] 成功获取 ${successfulImages.length} 张图片`);
-        loggerinfo(`----------------------------------------------------------`);
-        return successfulImages;
-      } catch (error) {
-        this.ctx.logger.error(`[${this.config.label}] 请求失败: ${error.message}`);
-        return [];
-      }
-    }
-
-    parseImageUrl(response) {
-      // 将二进制数据转换为Base64
-      const base64 = Buffer.from(response).toString('base64');
-      return `data:image/jpeg;base64,${base64}`;
-    }
-
-    parsePageUrl(item) {
-      return this.config.APIurl;
-    }
-
-    checkNSFW(item) {
-      return false;
+      const count = Math.min(config.maxCount, Math.max(1, Math.trunc(query.count) || 1));
+      const images = await Promise.all(Array.from({ length: count }, async () => {
+        try {
+          const original = await download(this.config.APIurl);
+          if (original && ctx.scope.isActive) return { urls: { original }, pageUrl: this.config.APIurl, nsfw: false };
+        } catch (error) {
+          if (ctx.scope.isActive) ctx.logger.warn('[%s] 图片获取失败：%s', this.config.label, error instanceof Error ? error.message.replace(/https?:\/\/\S+/g, '[图源]') : '请求失败');
+        }
+      }));
+      const results = images.filter(image => image !== undefined);
+      if (ctx.scope.isActive) loggerinfo(`[${this.config.label}] 成功获取 ${results.length}/${count} 张图片`);
+      return results;
     }
   }
 
   for (const sourceConfig of config.APItable) {
-    ctx.booru.register(new CustomizeImageSource(ctx, {
+    // ImageSource 构造时已注册到当前上下文
+    new CustomizeImageSource(ctx, {
       label: sourceConfig.label,
       APIurl: sourceConfig.APIurl,
       weight: sourceConfig.weight,
       proxyAgent: undefined,
-      // tags: sourceConfig.tags,
-    }));
+    });
   }
 };

@@ -50,12 +50,15 @@ export interface Config {
     font: string
   }
   markdown_button_mode: 'unset' | 'raw'
-  nested?: any
+  nested?: {
+    raw_markdown_button_content: string
+    raw_markdown_button_keyboard: string
+  }
   enablecurrency: boolean
   currency: string
   maintenanceCostPerUnit: number
   retryexecute: boolean
   maxretrytimes?: number
   Repeated_signin_for_different_groups: boolean
-  consoleinfo: boolean
+  debugLogging: boolean
 }

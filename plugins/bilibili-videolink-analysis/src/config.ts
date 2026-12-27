@@ -30,13 +30,18 @@ export interface Config {
 
   userAgent: string
   showError: boolean
-  loggerinfo: boolean
-  loggerinfofulljson: boolean
+  debugLogging: boolean
+  debugFullJson: boolean
   pageclose: boolean
   requestMode: RequestMode
 }
 
 export const Config = Schema.intersect([
+  // 兼容旧配置，显式填写的新开关优先。
+  Schema.transform(Schema.object({ loggerinfo: Schema.boolean(), debugLogging: Schema.boolean() }),
+    (data): { debugLogging?: boolean } => data.debugLogging == null && data.loggerinfo != null ? { debugLogging: data.loggerinfo } : {}, true).hidden(),
+  Schema.transform(Schema.object({ loggerinfofulljson: Schema.boolean(), debugFullJson: Schema.boolean() }),
+    (data): { debugFullJson?: boolean } => data.debugFullJson == null && data.loggerinfofulljson != null ? { debugFullJson: data.loggerinfofulljson } : {}, true).hidden(),
   Schema.object({
     demand: Schema.boolean().default(false).description('开启 B 站点播指令'),
   }).description('B 站点播功能'),
@@ -110,7 +115,7 @@ export const Config = Schema.intersect([
     userAgent: Schema.string().default('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36')
       .description('请求 B 站 API 时使用的 User-Agent'),
     showError: Schema.boolean().default(false).hidden().description('解析失败时是否提示'),
-    loggerinfo: Schema.boolean().default(false).description('开启调试日志'),
-    loggerinfofulljson: Schema.boolean().default(false).description('输出完整消息结构日志'),
+    debugLogging: Schema.boolean().default(false).description('开启调试日志'),
+    debugFullJson: Schema.boolean().default(false).description('输出完整消息结构日志'),
   }).description('网络与调试'),
 ])

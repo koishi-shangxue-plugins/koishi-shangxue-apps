@@ -292,8 +292,9 @@ export function useViewerMotion(options: ViewerMotion) {
         // 点击判定
         onClick(event)
 
-        // 结束单指操作
-        tools[currentTool.value].up(0, 0)
+        // 抬手时 touches 通常为空，使用实际结束坐标，避免笔画跳到左上角。
+        const touch = event.changedTouches[0]
+        if (touch) tools[currentTool.value].up(touch.clientX, touch.clientY)
     }
 
     let onGlobalTouch = false

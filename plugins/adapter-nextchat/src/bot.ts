@@ -142,7 +142,7 @@ export class NextChatBot extends Bot<Context, Config> {
     session.isDirect = true;
 
     // 将权限等级附加到 session 的一个临时属性上
-    session['_authority'] = authority;
+    Object.assign(session, { _authority: authority });
 
     return session;
   }
