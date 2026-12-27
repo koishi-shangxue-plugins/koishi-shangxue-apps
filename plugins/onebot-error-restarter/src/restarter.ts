@@ -10,33 +10,64 @@ function isTargetError(error: unknown) {
   return error instanceof Error && TARGET_PATTERN.test(error.message)
 }
 
-function isOneBot(bot: Bot) {
-  return bot.platform === 'onebot'
+function hasRequest(bot: Bot) {
+  return typeof bot.internal?._request === 'function'
 }
 
 export function registerRestarter(ctx: Context, config: Config, log: DebugLogger) {
-  const pending = new Map<string, () => void>()
-  const lastRestart = new Map<string, number>()
+  // sn 区分同一账号重新加载前后的机器人实例。
+  const ready = new Set<number>()
+  const pending = new Map<number, () => void>()
+  // Koishi 全量重载时会传递 envData，避免每次重载都重置冷却时间。
+  const shared: { onebotErrorRestarter?: Record<string, number> } = ctx.loader?.envData ?? {}
+  const lastRestart = shared.onebotErrorRestarter ??= {}
+  let disposed = false
+  let restarting = false
 
-  const scheduleRestart = (bot: Bot) => {
-    if (!isOneBot(bot) || pending.has(bot.sid)) return
+  const cancel = (sn: number) => {
+    pending.get(sn)?.()
+    pending.delete(sn)
+  }
 
-    const now = Date.now()
-    if (now - (lastRestart.get(bot.sid) || 0) < config.cooldown) return
+  const reset = (bot: Bot) => {
+    ready.delete(bot.sn)
+    cancel(bot.sn)
+  }
 
-    log('detected broken OneBot request state, scheduling restart', bot.sid)
+  const checkBot = (bot: Bot) => {
+    if (disposed || restarting || bot.platform !== 'onebot') return
+    if (bot.status !== Universal.Status.ONLINE) return reset(bot)
+
+    const { sn, sid } = bot
+    // 反向 WS 在集群连入后才挂载 _request，首次就绪前不触发重启。
+    if (hasRequest(bot)) {
+      ready.add(sn)
+      cancel(sn)
+      return
+    }
+    if (!ready.has(sn) || pending.has(sn)) return
+    if (Date.now() - (lastRestart[sid] ?? 0) < config.cooldown) return
+
+    log('检测到在线 OneBot 请求函数失效，等待复查', sid)
     const dispose = ctx.setTimeout(() => {
-      pending.delete(bot.sid)
-      lastRestart.set(bot.sid, Date.now())
+      pending.delete(sn)
+      if (disposed || restarting || !ready.has(sn)) return
+      // 延迟期间可能已恢复、断开或更换实例。
+      const current = ctx.bots[sid]
+      if (current?.sn !== sn || current.status !== Universal.Status.ONLINE) return reset(bot)
+      if (hasRequest(current)) return
 
-      log('restarting Koishi', bot.sid)
+      restarting = true
+      lastRestart[sid] = Date.now()
+      log('OneBot 请求函数仍不可用，正在重启 Koishi', sid)
       try {
         ctx.loader.fullReload()
       } catch (error) {
-        log('failed to restart Koishi', error)
+        restarting = false
+        log('重启 Koishi 失败', error)
       }
     }, config.restartDelay)
-    pending.set(bot.sid, dispose)
+    pending.set(sn, dispose)
   }
 
   const originalSendMessage = Bot.prototype.sendMessage
@@ -44,26 +75,27 @@ export function registerRestarter(ctx: Context, config: Config, log: DebugLogger
     try {
       return await originalSendMessage.apply(this, args)
     } catch (error) {
-      if (isTargetError(error)) scheduleRestart(this)
+      if (isTargetError(error)) checkBot(this)
       throw error
     }
   }
   Bot.prototype.sendMessage = wrappedSendMessage
 
   const check = () => {
-    for (const bot of ctx.bots) {
-      if (!isOneBot(bot) || bot.status !== Universal.Status.ONLINE) continue
-      if (typeof bot.internal?._request !== 'function') scheduleRestart(bot)
-    }
+    for (const bot of ctx.bots) checkBot(bot)
   }
+  ctx.on('bot-status-updated', checkBot)
+  ctx.on('bot-removed', reset)
   ctx.setInterval(check, config.checkInterval)
   check()
 
   ctx.on('dispose', () => {
+    disposed = true
     if (Bot.prototype.sendMessage === wrappedSendMessage) {
       Bot.prototype.sendMessage = originalSendMessage
     }
+    for (const dispose of pending.values()) dispose()
     pending.clear()
-    lastRestart.clear()
+    ready.clear()
   })
 }

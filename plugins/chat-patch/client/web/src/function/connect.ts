@@ -1145,6 +1145,7 @@ export async function fetchForwardMessage(
   selfId: string,
   id: string,
   channelId?: string,
+  signal?: AbortSignal,
 ): Promise<unknown[] | null> {
   if (!platform || !selfId || !id) return null
   const info = await getBootstrap()
@@ -1152,7 +1153,7 @@ export async function fetchForwardMessage(
   const query = new URLSearchParams({ platform, selfId, id })
   if (channelId) query.set('channelId', channelId)
   try {
-    const response = await fetch(`${location.origin}${basePath}/api/forward?${query.toString()}`)
+    const response = await fetch(`${location.origin}${basePath}/api/forward?${query.toString()}`, { signal })
     if (!response.ok) return null
     const data = await response.json() as unknown
     if (Array.isArray(data)) return data as unknown[]
@@ -1393,6 +1394,8 @@ function selfMessageToOneBot(record: unknown): Record<string, unknown> | null {
   const fallbackId = messageId || `self-${localId}`
   const rawMessage = getString(obj.content) || getMsgRawTxt({ message })
   const msg: Record<string, unknown> = {
+    platform,
+    self_id: selfId,
     post_type: 'message_sent',
     message_type: channelType === 'group' ? 'group' : 'private',
     channel_type: channelType === 'group' ? 0 : 1,
@@ -1474,6 +1477,8 @@ export async function loadChatHistoryFromCache(params: {
     const raw = getObject(recordObj.raw)
     const msg = satoriEventToOneBot(raw, params.platform)
     if (!msg || !msg.message_id) continue
+    msg.self_id ||= params.selfId
+    msg.channel_id ||= params.channelId
     const rawTime = Number(recordObj.timestampMs ?? recordObj.timestamp ?? recordObj.receivedAt ?? 0)
     const localTime = rawTime > 1e12 ? rawTime : rawTime * 1000
     if (localTime > 0) {

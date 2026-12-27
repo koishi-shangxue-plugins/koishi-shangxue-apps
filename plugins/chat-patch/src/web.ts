@@ -16,6 +16,7 @@ import { MediaManager } from './media'
 import { PluginLogger } from './logger'
 import { ContactCacheItem, MessageRecord, SelfMessagePayload, SelfMessageRecord } from './types'
 import { registerWebErrorFilter } from './web-error-filter'
+import { getForwardNodes, type ForwardApi } from './forward'
 
 interface ViteConsoleServer {
   config?: {
@@ -540,17 +541,23 @@ export function registerWeb(
       koa.body = { error: 'bot not found' }
       return
     }
-    const internal = (bot as unknown as {
-      internal?: { getForwardMsg?: (messageId: string) => Promise<unknown> }
-    }).internal
-    if (!internal?.getForwardMsg) {
+    const internal = (bot as { internal?: ForwardApi }).internal
+    if (!internal?.getForwardMsg && !internal?._request) {
       koa.status = 501
       koa.body = { error: 'forward api not supported' }
       return
     }
     try {
-      koa.body = await internal.getForwardMsg(id)
+      const nodes = await getForwardNodes(internal, id)
+      if (!nodes) {
+        logger.logInfo('未取得合并转发节点', platform, selfId, channelId)
+        koa.status = 502
+        koa.body = { error: 'empty forward response' }
+        return
+      }
+      koa.body = nodes
     } catch (error) {
+      logger.logInfo('合并转发请求失败', platform, selfId, channelId, error)
       koa.status = 502
       koa.body = { error: 'forward api failed' }
     }

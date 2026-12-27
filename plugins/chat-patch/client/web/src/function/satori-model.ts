@@ -118,6 +118,49 @@ function findClosingTag(source: string, start: number, tagName: string): number 
   }
 }
 
+function isForward(type: string, attrs: SatoriObject) {
+  return type === 'forward' || type === 'figure' || (type === 'message' && 'forward' in attrs)
+}
+
+// 保留每条内嵌消息的作者和边界，避免把整个转发拍平成一串消息段。
+function forwardNode(attrs: SatoriObject, children: SatoriObject[]) {
+  const author = children.find(item => item.type === 'author') ?? {}
+  return {
+    message_id: attrs.id,
+    time: author.time ?? attrs.time,
+    sender: { user_id: author.id, nickname: author.name, avatar: author.avatar },
+    message: children.filter(item => item.type !== 'author'),
+  }
+}
+
+function forwardSegment(attrs: SatoriObject, children: unknown[]) {
+  const id = String(attrs.id || attrs.resid || attrs.resId || attrs['res-id'] || '')
+  let content = attrs.content
+  if (typeof content === 'string' && content.startsWith('[')) {
+    try {
+      content = JSON.parse(content)
+    } catch {
+      content = undefined
+    }
+  }
+  return { type: 'forward', id, content: Array.isArray(content) && content.length ? content : children }
+}
+
+export function normalizeForwardCard(segment: SatoriObject): SatoriObject {
+  if (segment.type !== 'json') return segment
+  try {
+    const raw = getObject(segment.data).data ?? segment.data
+    const card = getObject(typeof raw === 'string' ? JSON.parse(raw) : raw)
+    if (card.app !== 'com.tencent.multimsg') return segment
+    const detail = getObject(getObject(card.meta).detail)
+    const id = detail.resid || detail.resId
+    if (id) return { type: 'forward', id: String(id) }
+  } catch {
+    // 无法识别的卡片交给原有 JSON 组件。
+  }
+  return segment
+}
+
 function pushParsedTag(
   tagName: string,
   attrs: Record<string, string>,
@@ -183,14 +226,7 @@ function pushParsedTag(
       result.push({ type: 'reply', id: attrs.id || '' })
       break
     case 'message':
-      if ('forward' in attrs || attrs.forward) {
-        result.push({ type: 'forward', id: attrs.id || '', content: children })
-      } else {
-        result.push(...children)
-      }
-      break
-    case 'forward':
-      result.push({ type: 'forward', id: attrs.id || '', content: children })
+      result.push(...children)
       break
     case 'text':
       result.push({ type: 'text', text: attrs.content || '' })
@@ -261,7 +297,9 @@ function splitMarkupTextSegments(
   return result
 }
 
-export function parseSatoriMarkup(source: string): Array<Record<string, unknown>> {
+type SegmentScope = 'forward' | 'node'
+
+export function parseSatoriMarkup(source: string, scope?: SegmentScope): SatoriObject[] {
   const hadQqFaceMarkup = /(?:&(?:amp;)?lt;|<)faceType\b/i.test(source)
   source = cleanQqFaceMarkup(source)
   if (hadQqFaceMarkup && !source.trim()) {
@@ -309,44 +347,50 @@ export function parseSatoriMarkup(source: string): Array<Record<string, unknown>
     const tagName = spaceIndex < 0 ? tagPart : tagPart.slice(0, spaceIndex)
     const attrSource = spaceIndex < 0 ? '' : tagPart.slice(spaceIndex + 1)
     const attrs = parseTagAttrs(attrSource)
-    if (selfClosing || tagName === 'img' || tagName === 'br') {
-      pushParsedTag(tagName, attrs, [], result)
-      index = close + 1
-      continue
+    const container = isForward(tagName, attrs)
+    const node = scope === 'forward' && tagName === 'message' && !container
+    let children: SatoriObject[] = []
+    index = close + 1
+    if (!selfClosing && tagName !== 'img' && tagName !== 'br') {
+      const end = findClosingTag(source, index, tagName)
+      const inner = source.slice(index, end < 0 ? source.length : end)
+      children = parseSatoriMarkup(inner, container ? 'forward' : node ? 'node' : undefined)
+      index = end < 0 ? source.length : end + tagName.length + 3
     }
-    const closingIndex = findClosingTag(source, close + 1, tagName)
-    if (closingIndex < 0) {
-      const children = parseSatoriMarkup(source.slice(close + 1))
-      pushParsedTag(tagName, attrs, children, result)
-      break
-    }
-    const inner = source.slice(close + 1, closingIndex)
-    const children = parseSatoriMarkup(inner)
-    pushParsedTag(tagName, attrs, children, result)
-    index = closingIndex + tagName.length + 3
+    if (container) result.push(forwardSegment(attrs, children))
+    else if (node) result.push(forwardNode(attrs, children))
+    else if (scope === 'node' && tagName === 'author') result.push({ ...attrs, type: 'author' })
+    else pushParsedTag(tagName, attrs, children, result)
   }
   return result
 }
 
 function messageSegments(message: SatoriObject): Array<Record<string, unknown>> {
   const source = getString(message.content)
+  const elements = message.elements
+  // 数组属性序列化为标记后可能只剩 [object Object]，优先使用结构化转发。
+  if (Array.isArray(elements) && elements.some(item => {
+    const element = getObject(item)
+    const attrs = getObject(element.attrs ?? element.data)
+    return isForward(getString(element.type), attrs)
+      && (Array.isArray(attrs.content) || (Array.isArray(element.children) && element.children.length > 0))
+  })) return splitMarkupTextSegments(toSegments(elements))
   if (containsElementMarkup(source)) {
     return parseSatoriMarkup(source)
   }
-  const elements = message.elements
   if (Array.isArray(elements) && elements.length > 0) {
     return splitMarkupTextSegments(toSegments(elements))
   }
   return parseSatoriMarkup(source)
 }
 
-function toSegments(elements: unknown): Array<Record<string, unknown>> {
+function toSegments(elements: unknown, scope?: SegmentScope): SatoriObject[] {
   if (!Array.isArray(elements)) return []
   const result: Array<Record<string, unknown>> = []
   for (const item of elements) {
     const element = getObject(item)
     const type = getString(element.type)
-    const attrs = getObject(element.attrs)
+    const attrs = getObject(element.attrs ?? element.data)
     const children = Array.isArray(element.children) ? element.children : []
 
     if (type === 'text') {
@@ -383,12 +427,12 @@ function toSegments(elements: unknown): Array<Record<string, unknown>> {
     } else if (type === 'file') {
       const src = normalizeResourceSrc(getString(attrs.src) || getString(attrs.url) || getString(attrs.file), 'file')
       result.push({ type: 'file', file: src, name: getString(attrs.name), url: src })
-    } else if (type === 'forward') {
-      result.push({
-        type: 'forward',
-        id: getString(attrs.id),
-        content: toSegments(children),
-      })
+    } else if (isForward(type, attrs)) {
+      result.push(forwardSegment(attrs, toSegments(children, 'forward')))
+    } else if (scope === 'forward' && type === 'message') {
+      result.push(forwardNode(attrs, toSegments(children, 'node')))
+    } else if (scope === 'node' && type === 'author') {
+      result.push({ ...attrs, type: 'author' })
     } else if (type === 'quote') {
       result.push({ type: 'reply', id: getString(attrs.id) })
     } else if (type === 'json') {
@@ -399,8 +443,6 @@ function toSegments(elements: unknown): Array<Record<string, unknown>> {
       result.push({ type: 'markdown', content: getString(attrs.content) || childrenText(children) })
     } else if (type === 'keyboard') {
       // 按钮段不渲染
-    } else if (type === 'message' && ('forward' in attrs || attrs.forward)) {
-      result.push({ type: 'forward', id: getString(attrs.id), content: children })
     } else if (type === 'p') {
       result.push(...toSegments(children))
       result.push({ type: 'text', text: '\n' })
@@ -450,7 +492,7 @@ export function satoriEventToOneBot(
   const channel = channelFromEvent(event)
   const guild = guildFromEvent(event)
   const message = messageFromEvent(event)
-  const selfId = getString(event.selfId) || getString(getObject(getObject(event.login).user).id)
+  const selfId = getString(event.selfId) || getString(event.self_id) || getString(getObject(getObject(event.login).user).id)
   const platform = getString(event.platform) || getString(getObject(event.login).platform) || platformName
   const base = {
     self_id: selfId,
@@ -490,7 +532,7 @@ export function satoriEventToOneBot(
       channel_id: getString(channel.id) || (isGroup ? groupId : userId),
       guild_id: getString(guild.id),
       target_id: selfId,
-      message: messageSegments(message),
+      message: messageSegments(message).map(normalizeForwardCard),
       raw_message: getString(message.content),
       sender: {
         user_id: userId,

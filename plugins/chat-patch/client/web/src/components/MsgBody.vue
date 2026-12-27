@@ -206,61 +206,8 @@
                                 :selecting="props.selecting"
                                 @select="selectMedia($event)" />
                         </template>
-                        <template v-else-if="item.type == 'forward'">
-                            <div class="msg-raw-forward"
-                                @click="openMerge($event)">
-                                <span>{{ $t('群聊的聊天记录') }}</span>
-                                <div class="forward-msg">
-                                    <template v-if="item.content && item.content.length > 0">
-                                        <div v-for="(i, indexItem) in item.content.slice(0, 3)"
-                                            :key="'raw-forward-' + indexItem">
-                                            {{ i.sender?.nickname || i.sender?.name || $t('未知') }}:
-                                            <span v-for="(msg, msgIndex) in i.message"
-                                                :key="'raw-forward-item-' + msgIndex">
-                                                <span v-if="msg.type == 'text'">
-                                                    {{ msg.text }}
-                                                </span>
-                                                <span v-else-if="msg.type == 'image'">
-                                                    [{{ $t('图片') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'face' || msg.type == 'bface'">
-                                                    [{{ $t('表情') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'file'">
-                                                    [{{ $t('文件') }}]{{ msg.data.file }}
-                                                </span>
-                                                <span v-else-if="msg.type == 'video'">
-                                                    [{{ $t('视频') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'record'">
-                                                    [{{ $t('语音') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'forward'">
-                                                    [{{ $t('聊天记录') }}]
-                                                </span>
-                                                <span v-else-if="msg.type == 'reply'">
-                                                    <!--原版QQ此处不做处理-->
-                                                </span>
-                                                <span v-else>
-                                                    [{{ $t('不支持的消息') }}]
-                                                </span>
-                                            </span>
-                                        </div>
-                                    </template>
-                                    <div v-else>
-                                        {{ $t('无法加载内容') }}
-                                    </div>
-                                </div>
-                                <div>
-                                    <span v-if="item.content !== undefined">
-                                        {{ $t('查看 {count} 条转发消息', { count: item.content.length }) }}
-                                    </span>
-                                    <span v-else>
-                                        {{ $t('查看合并转发消息') }}
-                                    </span>
-                                </div>
-                            </div>
-                        </template>
+                        <ForwardCard v-else-if="item.type == 'forward'"
+                            :segment="item" :data="data" :selecting="props.selecting" />
                         <div v-else-if="item.type == 'reply'"
                             v-show="type != 'body'"
                             :class="isMe ? type == 'merge' ? 'msg-replay' : 'msg-replay me' : 'msg-replay'"
@@ -401,10 +348,10 @@ import markdownit from 'markdown-it'
 import { MsgBodyFuns as ViewFuns } from '../function/model/msg-body'
 import { onMounted, nextTick, provide, inject, useTemplateRef, ref, computed, toRaw } from 'vue'
 import { Connector } from '../function/connect'
-import { resolveForwardMessageContent } from '../function/msg'
+import ForwardCard from './ForwardCard.vue'
 import { parseSatoriMarkup } from '../function/satori-model'
 import { useSettingsStore } from '../state/settings'
-import { Logger, LogType, PopInfo, PopType } from '../function/base'
+import { Logger, LogType } from '../function/base'
 import { StringifyOptions } from 'querystring'
 import { getLocalMediaUrl, getMsgRawTxt, pokeAnime } from '../function/utils/msgUtil'
 import {
@@ -423,7 +370,7 @@ import {
     getTrueLang,
     getViewTime } from '../function/utils/systemUtil'
 import { linkView } from '../function/utils/linkViewUtil'
-import { MenuEventData, MergeStackData } from '../function/elements/information'
+import { MenuEventData } from '../function/elements/information'
 import { backend } from '../runtime/backend'
 import { i18n } from '../main'
 import { useUIStore } from '../state/ui'
@@ -1189,67 +1136,6 @@ function sendPlay(info: MusicInfo) {
     addMusic(info, 'current', true)
 }
 
-async function openMerge(event?: MouseEvent) {
-    if (props.selecting) {
-        if (event) {
-            event.preventDefault()
-            event.stopPropagation()
-            emit('click', event, data)
-        }
-        return
-    }
-    const seg = data.message[0]
-    if (!seg) {
-        new PopInfo().add(PopType.ERR, $t('无法获取合并转发内容'))
-        return
-    }
-    if (!Array.isArray(seg.content) || seg.content.length === 0) {
-        if (!seg?.id) {
-            new PopInfo().add(PopType.ERR, $t('无法获取合并转发内容'))
-            return
-        }
-        const resolved = await resolveForwardMessageContent(seg, {
-            platform: String(data.platform ?? ''),
-            selfId: String(data.self_id ?? ''),
-            channelId: String(data.channel_id ?? data.channelId ?? ''),
-        }).catch(() => undefined)
-        if (!resolved || resolved.length === 0) {
-            new PopInfo().add(PopType.ERR, $t('无法获取合并转发内容'))
-            return
-        }
-        seg.content = resolved
-    }
-
-    const mergeData: MergeStackData = {
-        messageList: [],
-        imageList: [],
-        placeCache: 0,
-        forwardMsg: data
-    }
-
-    mergeData.messageList = seg.content
-    const imgList = [] as {
-        index: number
-        message_id: string
-        img_url: string
-    }[]
-    let index = 0
-    mergeData.messageList.forEach((item) => {
-        item.message.forEach((msg) => {
-            if (msg.type == 'image') {
-                imgList.push({
-                    index: index,
-                    message_id: item.message_id,
-                    img_url: msg.url || msg.file,
-                })
-                index++
-            }
-        })
-    })
-    mergeData.imageList = imgList
-
-    chatStore.mergeMsgStack.push(mergeData)
-}
 
 function isFace(item: any) {
     if (item.asface) return true

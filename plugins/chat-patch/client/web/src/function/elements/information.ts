@@ -130,7 +130,7 @@ export interface MergeStackData {
     messageList: any[]      // 消息列表
     imageList: any[]        // 图片列表
     placeCache: number      // 位置缓存
-    forwardMsg: any         // 原合并转发消息
+    forwardId: string       // 当前转发段的资源 ID
 }
 
 export interface MenuEventData {

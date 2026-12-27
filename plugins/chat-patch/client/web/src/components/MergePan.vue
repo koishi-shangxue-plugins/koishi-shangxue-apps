@@ -12,8 +12,8 @@
                 <!-- 无内容 -->
             </div>
             <TransitionGroup v-else :name="settingsStore.sysConfig.opt_fast_animation ? '' : 'msglist'" tag="div">
-                <template v-for="(msgIndex, index) in nowData.messageList" :key="'merge-' + nowData.forwardMsg.message[0].id + '-' + index">
-                    <NoticeBody v-if=" isShowTime( nowData.messageList[index - 1] ?
+                <template v-for="(msgIndex, index) in nowData.messageList" :key="'merge-' + nowData.forwardId + '-' + index">
+                    <NoticeBody v-if="msgIndex.time && isShowTime(nowData.messageList[index - 1] ?
                                     nowData.messageList[index - 1].time : undefined, msgIndex.time, index == 0)"
                         :id="uuid()"
                         :key="'notice-time-' + index"
@@ -84,9 +84,9 @@
         watch(
             () => chatStore.mergeMsgStack.length,
             () => {
-                // 最后一个保留下来做展开关闭动画
                 if (stack.length === 0) {
-                    // 清理下垃圾
+                    // 卸载嵌套卡片，取消仍在加载的请求。
+                    nowData.value = undefined
                     chatStore.mergeMessageImgList = undefined
                 }
                 else nowData.value = stack.at(-1)

@@ -1,5 +1,19 @@
 /// <reference types="vite/client" />
 
+// 普通 tsc 不解析 Vue 脚本，补充消息模块使用的两个具名导出。
+declare module '*/FileManager.vue' {
+  export function addDownloadTask(info: {
+    fileName: string
+    fileSize: number
+    filePath: string
+    url: string
+    onProgress?: (progress: number) => void
+    onComplete?: () => void
+    onError?: (error: string) => void
+  }): string
+  export function completeUploadTask(taskId: string): void
+}
+
 declare module '*.vue' {
   import type { DefineComponent } from 'vue'
   const component: DefineComponent<object, object, unknown>

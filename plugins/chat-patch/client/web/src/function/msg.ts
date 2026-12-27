@@ -23,12 +23,11 @@ import {
     parseMsgList,
     getMsgRawTxt,
     hasAtMe,
-    parseCQ,
     updateBaseOnMsgList,
     updateLastestHistory,
     sendMsgAppendInfo,
 } from '../function/utils/msgUtil'
-import { parseSatoriMarkup } from '../function/satori-model'
+import { normalizeForwardCard, parseSatoriMarkup } from '../function/satori-model'
 import {
     delay,
     getViewTime,
@@ -60,7 +59,7 @@ function splitSatoriMarkupText(message: any[]): any[] {
 import { reactive, markRaw, nextTick } from 'vue'
 import { PopInfo, PopType, Logger, LogType } from './base'
 import { isDebugMode } from './debug'
-import { Connector, fetchForwardMessage, getCachedUserAvatar, loadGroupMembersFromCache, login, requestUserAvatar, saveConnectionToHistory, saveSentSelfMessage } from './connect'
+import { Connector, getCachedUserAvatar, loadGroupMembersFromCache, login, requestUserAvatar, saveConnectionToHistory, saveSentSelfMessage } from './connect'
 import {
     GroupFileElem,
     GroupFileFolderElem,
@@ -2206,87 +2205,17 @@ export async function getMessageList(
     return Promise.all(list.map((item) => msgPreprocess(item, options)))
 }
 
-/**
- * 解析合并转发内容；实时消息和点击卡片都走这里，避免各自维护一套逻辑
- */
-export async function resolveForwardMessageContent(
-    segment: { id?: unknown; content?: unknown },
-    options?: { platform?: string; selfId?: string; channelId?: string },
-): Promise<unknown[] | undefined> {
-    const authStore = useAuthStore()
-    const platform = String(options?.platform || authStore.loginInfo.platform || '')
-    const selfId = String(options?.selfId || authStore.loginInfo.uin || '')
-    if (Array.isArray(segment.content) && segment.content.length > 0) {
-        return getMessageList(segment.content, options)
-    }
-    if (!segment.id) return undefined
-    const originData = await fetchForwardMessage(
-        platform,
-        selfId,
-        String(segment.id),
-        options?.channelId,
-    )
-    if (!Array.isArray(originData)) return undefined
-    const normalized = originData.map((raw) => {
-        const item = typeof raw === 'object' && raw !== null
-            ? raw as Record<string, unknown>
-            : {}
-        const rawSender = typeof item.sender === 'object' && item.sender !== null
-            ? item.sender as Record<string, unknown>
-            : {}
-        const userId = String(rawSender.user_id ?? item.user_id ?? '')
-        const nickname = String(rawSender.nickname ?? rawSender.name ?? item.nickname ?? '')
-        const content = item.content ?? item.message
-        const base = {
-            ...item,
-            user_id: userId,
-            nickname,
-            sender: { user_id: userId, nickname },
-        }
-        if (typeof content === 'string') {
-            const parsed = parseCQ({ message: content }) as { message?: unknown }
-            return { ...base, message: parsed.message ?? [] }
-        }
-        return base
-    })
-    return getMessageList(normalized, options)
-}
-
-/**
- * 消息预处理
- * @param msg 要处理的消息
- */
+// 只识别转发卡片，展示时再加载当前层，避免递归请求嵌套消息。
 export async function msgPreprocess(
     msg: any,
     options?: { platform?: string; selfId?: string },
 ): Promise<any> {
     if (!Array.isArray(msg.message)) return msg
-    msg.message = splitSatoriMarkupText(msg.message)
-    //#region == json 合并转发 ============================
-    if (msg.message.at(0)?.type === 'json') {
-        try {
-            const data = JSON.parse(msg.message.at(0).data)
-            if (data['app'] === 'com.tencent.multimsg') {
-                msg.message = [{
-                    type: 'forward',
-                    id: data['meta']['detail']['resid'],
-                }]
-            }
-        } catch (e) {/**/ }
+    msg.message = splitSatoriMarkupText(msg.message).map(normalizeForwardCard)
+    if (options && msg.message.some((item: MsgItemElem) => item.type === 'forward')) {
+        msg.platform ||= options.platform
+        msg.self_id ||= options.selfId
     }
-    //#endregion
-
-    //#region == 合并转发解析 ==============================
-    if (msg.message.at(0)?.type === 'forward') {
-        try {
-            const data = await resolveForwardMessageContent(msg.message.at(0), options)
-            msg.message.at(0).content = data && data.length > 0 ? data : undefined
-        } catch (e) {
-            logger.error(e as unknown as Error, '合并转发解析失败')
-            msg.message.at(0).content = undefined
-        }
-    }
-    //#endregion
 
     //#region == lgr 商场表情 =============================
     // 过滤掉mface后面尾随的字符串
