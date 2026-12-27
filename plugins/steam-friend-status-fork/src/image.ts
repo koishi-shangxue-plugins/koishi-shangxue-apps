@@ -20,12 +20,7 @@ export async function initHeadshots(
   const sourcepath = path.join(ctx.baseDir, `data/steam-friend-status`);
   const imgpath = path.join(sourcepath, "img");
 
-  if (!fs.existsSync(sourcepath)) {
-    fs.mkdirSync(sourcepath, { recursive: true });
-  }
-  if (!fs.existsSync(imgpath)) {
-    fs.mkdirSync(imgpath);
-  }
+  await fs.promises.mkdir(imgpath, { recursive: true });
 
   const allSteamUsers = await ctx.database.select("SteamUser").execute();
   const steamGroupIds = new Set(
@@ -144,7 +139,7 @@ export async function getGroupHeadshot(
       maxRetries: ctx.config.maxRetries,
     };
     const groupheadshot = await fetchArrayBuffer(ctx, avatarUrl, config);
-    fs.writeFileSync(filepath, Buffer.from(groupheadshot));
+    await fs.promises.writeFile(filepath, Buffer.from(groupheadshot));
   } catch (error) {
     getPluginLogger().error(`获取群组 ${groupid} 头像失败:`, error);
   }
@@ -189,7 +184,7 @@ export async function getBotHeadshot(ctx: Context, botId: string) {
       maxRetries: ctx.config.maxRetries,
     };
     const userheadshot = await fetchArrayBuffer(ctx, avatarUrl, config);
-    fs.writeFileSync(filepath, Buffer.from(userheadshot));
+    await fs.promises.writeFile(filepath, Buffer.from(userheadshot));
   } catch (error) {
     getPluginLogger().error(`获取机器人 ${botId} 头像失败:`, error);
   }
@@ -238,7 +233,7 @@ export async function getFriendStatusImg(
         "res",
         "unknown_avatar.jpg",
       );
-      const unknownAvatarBase64 = fs.readFileSync(
+      const unknownAvatarBase64 = await fs.promises.readFile(
         unknownAvatarPath,
         "base64",
       );
@@ -263,169 +258,172 @@ export async function getFriendStatusImg(
   }
 
   const allUserData = await ctx.database.get("SteamUser", {});
-  const findUserId = (steamId) =>
-    allUserData.find((u) => u.steamId === steamId)?.userName || steamId;
+  const names = new Map(allUserData.map(user => [user.steamId, user.userName]));
+  const findUserId = (steamId: string) => names.get(steamId) || steamId;
 
   const page = await ctx.puppeteer.page();
-  const displayedUsers =
-    gamingUsers.length +
-    onlineUsers.length +
-    (config.showOfflineFriends ? offlineUsers.length : 0);
-  const displayedGroups =
-    (gamingUsers.length > 0 ? 1 : 0) +
-    (onlineUsers.length > 0 ? 1 : 0) +
-    (config.showOfflineFriends && offlineUsers.length > 0 ? 1 : 0);
-  const totalHeight = 75 + 30 + 15 + displayedGroups * 28 + displayedUsers * 46;
-  await page.setViewport({
-    width: 227,
-    height: totalHeight,
-    deviceScaleFactor: 2,
-  });
-  await page.goto(url);
+  try {
+    const displayedUsers =
+      gamingUsers.length +
+      onlineUsers.length +
+      (config.showOfflineFriends ? offlineUsers.length : 0);
+    const displayedGroups =
+      (gamingUsers.length > 0 ? 1 : 0) +
+      (onlineUsers.length > 0 ? 1 : 0) +
+      (config.showOfflineFriends && offlineUsers.length > 0 ? 1 : 0);
+    const totalHeight = 75 + 30 + 15 + displayedGroups * 28 + displayedUsers * 46;
+    await page.setViewport({
+      width: 227,
+      height: totalHeight,
+      deviceScaleFactor: 2,
+    });
+    await page.goto(url);
 
-  const gamingUsersBase64 = await Promise.all(
-    gamingUsers.map((u) =>
-      convertImageToBase64(
-        path.join(
-          resourcePath,
-          'img',
-          `steamuser${u.steamid}.jpg`,
+    const gamingUsersBase64 = await Promise.all(
+      gamingUsers.map((u) =>
+        convertImageToBase64(
+          path.join(
+            resourcePath,
+            'img',
+            `steamuser${u.steamid}.jpg`,
+          ),
         ),
       ),
-    ),
-  );
-  const onlineUsersBase64 = await Promise.all(
-    onlineUsers.map((u) =>
-      convertImageToBase64(
-        path.join(
-          resourcePath,
-          'img',
-          `steamuser${u.steamid}.jpg`,
+    );
+    const onlineUsersBase64 = await Promise.all(
+      onlineUsers.map((u) =>
+        convertImageToBase64(
+          path.join(
+            resourcePath,
+            'img',
+            `steamuser${u.steamid}.jpg`,
+          ),
         ),
       ),
-    ),
-  );
-  const offlineUsersBase64 = await Promise.all(
-    offlineUsers.map((u) =>
-      convertImageToBase64(
-        path.join(
-          resourcePath,
-          'img',
-          `steamuser${u.steamid}.jpg`,
+    );
+    const offlineUsersBase64 = await Promise.all(
+      offlineUsers.map((u) =>
+        convertImageToBase64(
+          path.join(
+            resourcePath,
+            'img',
+            `steamuser${u.steamid}.jpg`,
+          ),
         ),
       ),
-    ),
-  );
+    );
 
-  const processedGamingUsers = gamingUsers.map((u) => ({
-    ...u,
-    displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
-  }));
-  const processedOnlineUsers = onlineUsers.map((u) => ({
-    ...u,
-    displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
-  }));
-  const processedOfflineUsers = offlineUsers.map((u) => ({
-    ...u,
-    displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
-  }));
+    const processedGamingUsers = gamingUsers.map((u) => ({
+      ...u,
+      displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
+    }));
+    const processedOnlineUsers = onlineUsers.map((u) => ({
+      ...u,
+      displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
+    }));
+    const processedOfflineUsers = offlineUsers.map((u) => ({
+      ...u,
+      displayName: config.showuserIdorsteamId ? u.steamid : findUserId(u.steamid),
+    }));
 
-  await page.evaluate(
-    (data) => {
-      const {
+    await page.evaluate(
+      (data) => {
+        const {
+          headshotBase64,
+          botname,
+          gamingUsersBase64,
+          onlineUsersBase64,
+          offlineUsersBase64,
+          steamstatus,
+          processedGamingUsers,
+          processedOnlineUsers,
+          processedOfflineUsers,
+          showOfflineFriends,
+        } = data;
+
+        const bot = document.getElementsByClassName("bot")[0];
+        const botHeadshot = bot.querySelector("img");
+        const botName = bot.querySelector("p");
+        const gamingList = document.getElementById("ul-gaming");
+        const onlineList = document.getElementById("ul-online");
+        const offlineList = document.getElementById("ul-offline");
+        const titles = document.getElementsByClassName("title");
+
+        botHeadshot.setAttribute("src", headshotBase64);
+        botName.innerHTML = `<b>${botname}</b>`;
+
+        titles[0].innerHTML = `游戏中(${processedGamingUsers.length})`;
+        titles[1].innerHTML = `在线好友(${processedOnlineUsers.length})`;
+        if (showOfflineFriends) {
+          titles[2].innerHTML = `离线好友(${processedOfflineUsers.length})`;
+        } else {
+          const offlineGroup = titles[2].parentElement;
+          (offlineGroup as HTMLElement).style.display = "none";
+          const onlineGroup = titles[1].parentElement;
+          (onlineGroup as HTMLElement).style.borderBottom = "none";
+        }
+
+        processedGamingUsers.forEach((user, i) => {
+          const li = document.createElement("li");
+          li.setAttribute("class", "friend");
+          li.innerHTML = `
+            <img src="${gamingUsersBase64[i]}" class="headshot-online">
+            <div class="name-and-status">
+                <p class="name-gaming">${user.personaname}(${user.displayName})</p>
+                <p class="status-gaming">${user.gameextrainfo}</p>
+            </div>`;
+          gamingList.appendChild(li);
+        });
+
+        processedOnlineUsers.forEach((user, i) => {
+          const li = document.createElement("li");
+          li.setAttribute("class", "friend");
+          li.innerHTML = `
+            <img src="${onlineUsersBase64[i]}" class="headshot-online">
+            <div class="name-and-status">
+                <p class="name-online">${user.personaname}(${user.displayName})</p>
+                <p class="status-online">${steamstatus[user.personastate]}</p>
+            </div>`;
+          onlineList.appendChild(li);
+        });
+
+        if (showOfflineFriends) {
+          processedOfflineUsers.forEach((user, i) => {
+            const li = document.createElement("li");
+            li.setAttribute("class", "friend");
+            li.innerHTML = `
+              <img src="${offlineUsersBase64[i]}" class="headshot-offline">
+              <div class="name-and-status">
+                  <p class="name-offline">${user.personaname}(${user.displayName})</p>
+                  <p class="status-offline">${steamstatus[user.personastate]}</p>
+              </div>`;
+            offlineList.appendChild(li);
+          });
+        }
+      },
+      {
         headshotBase64,
         botname,
         gamingUsersBase64,
         onlineUsersBase64,
         offlineUsersBase64,
-        steamstatus,
+        steamstatus: config.steamstatus,
         processedGamingUsers,
         processedOnlineUsers,
         processedOfflineUsers,
-        showOfflineFriends,
-      } = data;
+        showOfflineFriends: config.showOfflineFriends,
+      },
+    );
 
-      const bot = document.getElementsByClassName("bot")[0];
-      const botHeadshot = bot.querySelector("img");
-      const botName = bot.querySelector("p");
-      const gamingList = document.getElementById("ul-gaming");
-      const onlineList = document.getElementById("ul-online");
-      const offlineList = document.getElementById("ul-offline");
-      const titles = document.getElementsByClassName("title");
-
-      botHeadshot.setAttribute("src", headshotBase64);
-      botName.innerHTML = `<b>${botname}</b>`;
-
-      titles[0].innerHTML = `游戏中(${processedGamingUsers.length})`;
-      titles[1].innerHTML = `在线好友(${processedOnlineUsers.length})`;
-      if (showOfflineFriends) {
-        titles[2].innerHTML = `离线好友(${processedOfflineUsers.length})`;
-      } else {
-        const offlineGroup = titles[2].parentElement;
-        (offlineGroup as HTMLElement).style.display = "none";
-        const onlineGroup = titles[1].parentElement;
-        (onlineGroup as HTMLElement).style.borderBottom = "none";
-      }
-
-      processedGamingUsers.forEach((user, i) => {
-        const li = document.createElement("li");
-        li.setAttribute("class", "friend");
-        li.innerHTML = `
-          <img src="${gamingUsersBase64[i]}" class="headshot-online">
-          <div class="name-and-status">
-              <p class="name-gaming">${user.personaname}(${user.displayName})</p>
-              <p class="status-gaming">${user.gameextrainfo}</p>
-          </div>`;
-        gamingList.appendChild(li);
-      });
-
-      processedOnlineUsers.forEach((user, i) => {
-        const li = document.createElement("li");
-        li.setAttribute("class", "friend");
-        li.innerHTML = `
-          <img src="${onlineUsersBase64[i]}" class="headshot-online">
-          <div class="name-and-status">
-              <p class="name-online">${user.personaname}(${user.displayName})</p>
-              <p class="status-online">${steamstatus[user.personastate]}</p>
-          </div>`;
-        onlineList.appendChild(li);
-      });
-
-      if (showOfflineFriends) {
-        processedOfflineUsers.forEach((user, i) => {
-          const li = document.createElement("li");
-          li.setAttribute("class", "friend");
-          li.innerHTML = `
-            <img src="${offlineUsersBase64[i]}" class="headshot-offline">
-            <div class="name-and-status">
-                <p class="name-offline">${user.personaname}(${user.displayName})</p>
-                <p class="status-offline">${steamstatus[user.personastate]}</p>
-            </div>`;
-          offlineList.appendChild(li);
-        });
-      }
-    },
-    {
-      headshotBase64,
-      botname,
-      gamingUsersBase64,
-      onlineUsersBase64,
-      offlineUsersBase64,
-      steamstatus: config.steamstatus,
-      processedGamingUsers,
-      processedOnlineUsers,
-      processedOfflineUsers,
-      showOfflineFriends: config.showOfflineFriends,
-    },
-  );
-
-  const image = await page.screenshot({
-    fullPage: true,
-    type: "png",
-    encoding: "binary",
-  });
-  await page.close();
-  return h.image(image, "image/png");
+    const image = await page.screenshot({
+      fullPage: true,
+      type: "png",
+      encoding: "binary",
+    });
+    return h.image(image, "image/png");
+  } finally {
+    await page.close();
+  }
 }
 import { SteamProfile } from "./types";
 
@@ -441,7 +439,7 @@ export async function getSteamProfileImg(
   steamId: string,
 ) {
   const templatePath = path.resolve(__dirname, '..', 'data', 'html', 'steamProfile.html');
-  let htmlContent = fs.readFileSync(templatePath, "utf8");
+  let htmlContent = await fs.promises.readFile(templatePath, "utf8");
 
   // 读取背景图片并转换为 Base64
   const backgroundPath = path.resolve(
@@ -451,7 +449,7 @@ export async function getSteamProfileImg(
     "res",
     "bg_dots.png",
   );
-  const backgroundBase64 = fs.readFileSync(backgroundPath, "base64");
+  const backgroundBase64 = await fs.promises.readFile(backgroundPath, "base64");
 
   // 读取本地头像并转换为 Base64
   let avatarBase64 = "";
@@ -465,7 +463,7 @@ export async function getSteamProfileImg(
 
   try {
     if (fs.existsSync(localAvatarPath)) {
-      const localAvatarBuffer = fs.readFileSync(localAvatarPath);
+      const localAvatarBuffer = await fs.promises.readFile(localAvatarPath);
       avatarBase64 = `data:image/jpeg;base64,${localAvatarBuffer.toString("base64")}`;
     } else {
       // 使用默认头像
@@ -476,7 +474,7 @@ export async function getSteamProfileImg(
         "res",
         "unknown_avatar.jpg",
       );
-      const unknownAvatarBuffer = fs.readFileSync(unknownAvatarPath);
+      const unknownAvatarBuffer = await fs.promises.readFile(unknownAvatarPath);
       avatarBase64 = `data:image/jpeg;base64,${unknownAvatarBuffer.toString("base64")}`;
     }
   } catch (error) {
@@ -489,7 +487,7 @@ export async function getSteamProfileImg(
       "res",
       "unknown_avatar.jpg",
     );
-    const unknownAvatarBuffer = fs.readFileSync(unknownAvatarPath);
+    const unknownAvatarBuffer = await fs.promises.readFile(unknownAvatarPath);
     avatarBase64 = `data:image/jpeg;base64,${unknownAvatarBuffer.toString("base64")}`;
   }
 
@@ -523,31 +521,33 @@ export async function getSteamProfileImg(
   htmlContent = htmlContent.replace("{{recentGames}}", gamesHtml);
 
   const page = await ctx.puppeteer.page();
-  await page.setContent(htmlContent);
+  try {
+    await page.setContent(htmlContent);
 
-  const clip = await page.evaluate(() => {
-    const element = document.querySelector(".profile-card");
-    if (!element) return null;
-    const { width, height, top, left } = element.getBoundingClientRect();
-    return { width, height, x: left, y: top };
-  });
+    const clip = await page.evaluate(() => {
+      const element = document.querySelector(".profile-card");
+      if (!element) return null;
+      const { width, height, top, left } = element.getBoundingClientRect();
+      return { width, height, x: left, y: top };
+    });
 
-  if (!clip) {
+    if (!clip) {
+      return "无法生成个人主页图片。";
+    }
+
+    await page.setViewport({
+      width: Math.ceil(clip.width),
+      height: Math.ceil(clip.height),
+    });
+    const image = await page.screenshot({
+      clip,
+      type: "png",
+      encoding: "binary",
+    });
+    return h.image(image, "image/png");
+  } finally {
     await page.close();
-    return "无法生成个人主页图片。";
   }
-
-  await page.setViewport({
-    width: Math.ceil(clip.width),
-    height: Math.ceil(clip.height),
-  });
-  const image = await page.screenshot({
-    clip,
-    type: "png",
-    encoding: "binary",
-  });
-  await page.close();
-  return h.image(image, "image/png");
 }
 /**
  * 生成游戏状态变化播报的图片
@@ -575,7 +575,7 @@ export async function getGameChangeImg(
     "html",
     "gameChange.html",
   );
-  let htmlContent = fs.readFileSync(templatePath, "utf8");
+  let htmlContent = await fs.promises.readFile(templatePath, "utf8");
 
   // 1. 获取头像并转换为 Base64
   let avatarBase64 = "";
@@ -590,7 +590,7 @@ export async function getGameChangeImg(
   // 检查本地是否有头像文件
   if (fs.existsSync(localAvatarPath)) {
     // 使用本地头像
-    const localAvatarBase64 = fs.readFileSync(localAvatarPath, "base64");
+    const localAvatarBase64 = await fs.promises.readFile(localAvatarPath, "base64");
     avatarBase64 = `data:image/jpeg;base64,${localAvatarBase64}`;
   } else {
     // 本地没有头像，尝试下载
@@ -600,7 +600,7 @@ export async function getGameChangeImg(
     const downloadSuccess = await downloadAvatar(ctx, playerInfo.avatarmedium, playerInfo.steamid);
 
     if (downloadSuccess && fs.existsSync(localAvatarPath)) {
-      const localAvatarBase64 = fs.readFileSync(localAvatarPath, "base64");
+      const localAvatarBase64 = await fs.promises.readFile(localAvatarPath, "base64");
       avatarBase64 = `data:image/jpeg;base64,${localAvatarBase64}`;
     } else {
       // 下载失败，使用默认头像
@@ -614,7 +614,7 @@ export async function getGameChangeImg(
         "res",
         "unknown_avatar.jpg",
       );
-      const unknownAvatarBase64 = fs.readFileSync(unknownAvatarPath, "base64");
+      const unknownAvatarBase64 = await fs.promises.readFile(unknownAvatarPath, "base64");
       avatarBase64 = `data:image/jpeg;base64,${unknownAvatarBase64}`;
     }
   }
@@ -646,7 +646,7 @@ export async function getGameChangeImg(
     "res",
     "gaming.png",
   );
-  const backgroundBase64 = fs.readFileSync(backgroundPath, "base64");
+  const backgroundBase64 = await fs.promises.readFile(backgroundPath, "base64");
   htmlContent = htmlContent
     .replace(
       "{{background}}",

@@ -1,4 +1,4 @@
-import { Context, Schema, Service } from 'koishi'
+import { Context } from 'koishi'
 import { WsServer } from './wsServer'
 import { Config } from './config'
 
@@ -19,8 +19,11 @@ export const usage = `
 
 `;
 export function apply(ctx: Context, config: Config) {
-        // 启动ws服务器
-        ctx.plugin(WsServer, config.port)
-        // 下面留给小学发挥
-
+  const port = Number(config.port)
+  const logger = ctx.logger(name)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    logger.warn('监听端口无效')
+    return
+  }
+  new WsServer(ctx, port, logger)
 }

@@ -1,0 +1,129 @@
+/* 消息动画 */
+    /* 新消息只做入场动画，避免每次追加都测量整列气泡的位置。 */
+    @media (prefers-reduced-motion: no-preference) {
+        .chat-stream > .message:last-child {
+            animation: chat-arrive 160ms ease-out;
+        }
+    }
+    @keyframes chat-arrive {
+        from { opacity: 0; transform: translateY(4px); }
+    }
+
+    .msglist-move {
+        transition: all 0.3s;
+    }
+
+    .msglist-enter-active {
+        transition: all 0.4s;
+    }
+
+    .msglist-leave-active {
+        transition: all 0.2s;
+    }
+
+    .msglist-enter-from {
+        transform: translateX(-20px);
+        opacity: 0;
+    }
+
+    .msglist-leave-to {
+        opacity: 0;
+    }
+
+    /* 更多功能面板动画 */
+    .pan-enter-active,
+    .pan-leave-active {
+        transition: opacity 0.3s;
+    }
+
+    .pan-enter-from {
+        transform: translateX(20px);
+        opacity: 0;
+    }
+
+    .pan-leave-to {
+        opacity: 0;
+    }
+
+    .more-detail {
+        position: relative;
+    }
+
+    .more-detail.voice-menu-open {
+        overflow: visible;
+    }
+
+    .send-tool-button.custom-element-toggle.active {
+        background: var(--color-main);
+    }
+
+    .send-tool-button.custom-element-toggle.active > svg {
+        color: #fff;
+    }
+
+    .voice-menu-wrap {
+        position: relative;
+        width: 50px;
+        height: 50px;
+        margin: 0 10px;
+        cursor: pointer;
+        border-radius: 7px;
+        background: var(--color-card-1);
+    }
+
+    .voice-menu-wrap > div:first-child {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 100%;
+        height: 100%;
+    }
+
+    .voice-menu-wrap > div:first-child > svg {
+        color: var(--color-font-1);
+        margin: 15px;
+        height: 20px;
+        width: 20px;
+    }
+
+    .voice-menu-wrap > div:first-child.active {
+        background: rgba(244, 67, 54, 0.12);
+    }
+
+    .voice-menu-wrap > div:first-child.active > svg {
+        color: #f44336;
+    }
+
+    .voice-menu {
+        position: absolute;
+        right: 0;
+        bottom: 56px;
+        z-index: 20;
+        min-width: 120px;
+        overflow: hidden;
+        border-radius: 8px;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        background: var(--color-card, #fff);
+    }
+
+    .voice-menu > div {
+        padding: 8px 14px;
+        cursor: pointer;
+        white-space: nowrap;
+    }
+
+    .voice-menu > div:hover {
+        background: var(--color-hover-bg, rgba(0, 0, 0, 0.06));
+    }
+
+    .voice-pending {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 36px;
+        padding: 0 12px;
+        cursor: pointer;
+        border-radius: 6px;
+        color: var(--color-main, #3b82f6);
+        background: var(--color-active-bg, rgba(59, 130, 246, 0.08));
+    }

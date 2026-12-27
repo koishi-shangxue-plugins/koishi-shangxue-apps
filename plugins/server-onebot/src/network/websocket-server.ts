@@ -28,8 +28,8 @@ type CachedResponse = {
 }
 
 export class WebSocketServer {
-  private route: any
-  private cleanupTimer?: NodeJS.Timeout
+  private route?: ReturnType<Context['server']['ws']>
+  private cleanupTimer?: () => void
   private recentRequests = new Map<string, CachedResponse>()
 
   constructor(
@@ -38,7 +38,7 @@ export class WebSocketServer {
     private config: ServerConfig,
   ) {
     this.setupWebSocketServer()
-    this.cleanupTimer = setInterval(() => this.cleanupRecentRequests(), 10000)
+    this.cleanupTimer = this.ctx.setInterval(() => this.cleanupRecentRequests(), 10000)
   }
 
   private setupWebSocketServer() {
@@ -105,6 +105,7 @@ export class WebSocketServer {
     data: string,
     selfId: string,
   ) {
+    if (!this.route || socket.readyState !== WebSocket.OPEN) return
     let request: OneBotActionRequest
     try {
       request = JSON.parse(data)
@@ -113,13 +114,14 @@ export class WebSocketServer {
       return socket.close(4000, 'invalid message')
     }
 
-    if (request && typeof request === 'object' && !request.action && (request as any).post_type) {
+    if (request && typeof request === 'object' && !request.action && 'post_type' in request && request.post_type) {
       logInfo('Received OneBot event from forward WebSocket client')
       return
     }
 
     const requestKey = this.getRequestKey(request, client)
-    const cached = this.recentRequests.get(requestKey)
+    const cacheable = request?.echo != null && request.action?.startsWith('send_')
+    const cached = cacheable && this.recentRequests.get(requestKey)
     if (cached && Date.now() - cached.timestamp < 5000) {
       return this.sendResponse(socket, cached.response)
     }
@@ -128,7 +130,8 @@ export class WebSocketServer {
     loggerInfo('[onebot:forward-request] Action: %s, Echo: %s', request.action, request.echo || 'none')
     const startedAt = Date.now()
     const response = await this.dispatch(request, context)
-    this.recentRequests.set(requestKey, { timestamp: Date.now(), response })
+    if (!this.route || socket.readyState !== WebSocket.OPEN) return
+    if (cacheable && response.status === 'ok') this.recentRequests.set(requestKey, { timestamp: Date.now(), response })
     this.sendResponse(socket, response)
     logInfo(
       '[onebot:forward-response] Action: %s, Status: %s, Retcode: %d, Duration: %dms, Echo: %s',
@@ -229,17 +232,18 @@ export class WebSocketServer {
 
   close() {
     if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer)
+      this.cleanupTimer()
       this.cleanupTimer = undefined
     }
     if (!this.route) return
     for (const socket of this.route.clients) {
       try {
-        socket.close(1000, 'Server shutting down')
+        socket.terminate()
       } catch (error) {
         loggerError('Error closing WebSocket connection:', error)
       }
     }
+    this.route.close()
     this.route = undefined
     this.recentRequests.clear()
   }

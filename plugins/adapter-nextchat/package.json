@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-adapter-nextchat",
   "description": "NextChat 适配器 - 通过 NextChat 界面与 Koishi 对话。支持 OpenAI API 格式。",
-  "version": "0.4.7",
+  "version": "0.4.8",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",

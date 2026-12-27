@@ -1,4 +1,4 @@
-import { Context } from "koishi";
+import { Context, sleep } from "koishi";
 import { Config, PageInstance } from "./types";
 
 /**
@@ -83,11 +83,11 @@ export async function handleLoginAndNavigate(
     ]);
 
     // 等待一小段时间确保登录完成
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await sleep(500);
   } else {
     // 如果不需要登录，先访问首页
     await page.goto(baseUrl, { waitUntil: 'networkidle2' });
-    await new Promise(resolve => setTimeout(resolve, 500));
+    await sleep(500);
   }
 
   // 使用路由导航而不是直接访问 URL
@@ -105,7 +105,7 @@ export async function handleLoginAndNavigate(
     // 添加点击事件，使用 router 进行导航
     button.onclick = () => {
       // 尝试使用 Vue Router 进行导航
-      const app = (window as any).__VUE_APP__;
+      const app = (window as Window & { __VUE_APP__?: { $router?: { push(path: string): unknown } } }).__VUE_APP__;
       if (app && app.$router) {
         app.$router.push(targetPath);
       } else {
@@ -120,13 +120,13 @@ export async function handleLoginAndNavigate(
   }, targetPath);
 
   // 等待按钮创建完成
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await sleep(200);
 
   // 点击按钮触发路由跳转
   await page.click('#temp-nav-button');
 
   // 等待路由跳转完成
-  await new Promise(resolve => setTimeout(resolve, 1000));
+  await sleep(1000);
 
   // 移除临时按钮
   await page.evaluate(() => {

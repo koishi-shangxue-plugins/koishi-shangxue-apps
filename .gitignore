@@ -14,14 +14,13 @@ dist
 !.yarn/sdks
 !.yarn/versions
 
+*.tsbuildinfo
 package-lock.json
 pnpm-lock.yaml
 node_modules
 npm-debug.log
 yarn-debug.log
 yarn-error.log
-tsconfig.tsbuildinfo
-tsconfig.build.tsbuildinfo
 
 .eslintcache
 .DS_Store
@@ -29,7 +28,6 @@ tsconfig.build.tsbuildinfo
 *.ntvs*
 *.njsproj
 *.sln
-plugins/*/tsconfig.tsbuildinfo
 plugins/*/node_modules/*
 !plugins/koishi-plugin-vscode-blockly/lib/
 plugins/koishi-plugin-vscode-blockly/lib/*
@@ -39,5 +37,3 @@ plugins/dialogue-webui/keyword-dialogue/*
 plugins/universal-translation/lib/*
 plugins/steam-friend-status-fork/temp.html
 plugins/qq-markdown-button/lib/*
-plugins/*/tsconfig.tsbuildinfo
-plugins/lmarena-api/tsconfig.tsbuildinfo

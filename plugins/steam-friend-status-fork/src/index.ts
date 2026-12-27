@@ -21,7 +21,7 @@ import {
   setUserNickname,
 } from "./userdata";
 import { initializePluginLogger } from "./logger";
-import { pollSteamBroadcast, updatePlayerHeadshots } from "./broadcast";
+import { type Delivery, pollSteamBroadcast, updatePlayerHeadshots } from "./broadcast";
 import { toggleChannelBroadcast } from "./channel-settings";
 
 export const name = "steam-friend-status-fork";
@@ -190,6 +190,7 @@ export function apply(ctx: Context, config: PluginConfig) {
   );
 
   let disposed = false;
+  const deliveries = new Map<string, Delivery>();
   let polling = false;
   let disposeInterval: (() => void) | undefined;
 
@@ -206,6 +207,7 @@ export function apply(ctx: Context, config: PluginConfig) {
       ctx,
       config,
       logger,
+      deliveries,
       () => disposed,
     )
       .catch((error) => {
@@ -231,6 +233,7 @@ export function apply(ctx: Context, config: PluginConfig) {
 
   ctx.on("dispose", () => {
     disposed = true;
+    deliveries.clear();
     polling = false;
     disposeInterval?.();
     disposeInterval = undefined;

@@ -51,7 +51,7 @@ function getCommandLabel(rootCommandName: string, command: any) {
 }
 
 function collectVisibleCommands(ctx: Context, session: Session, rootCommandName: string) {
-  const rootCommand = ctx.$commander.get(rootCommandName, session) as any;
+  const rootCommand = ctx.$commander.get(rootCommandName, session);
   const children = Array.isArray(rootCommand?.children) ? rootCommand.children : [];
   const entries: Array<[string, any]> = [];
 
@@ -179,10 +179,14 @@ export async function markdown(
   } else {
     const loadTarget = localimage || imageUrl;
     const canvasimage = await loadCanvasImageSource(ctx, String(loadTarget));
-    // @ts-ignore
-    originalWidth = canvasimage.naturalWidth || canvasimage.width;
-    // @ts-ignore
-    originalHeight = canvasimage.naturalHeight || canvasimage.height;
+    try {
+      // @ts-ignore
+      originalWidth = canvasimage.naturalWidth || canvasimage.width;
+      // @ts-ignore
+      originalHeight = canvasimage.naturalHeight || canvasimage.height;
+    } finally {
+      await canvasimage.dispose();
+    }
   }
 
   try {

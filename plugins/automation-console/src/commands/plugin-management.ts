@@ -1,4 +1,4 @@
-import { Context } from "koishi";
+import { Context, sleep } from "koishi";
 import { Config, PageInstance } from "../types";
 import { handleLoginAndNavigate, createLogger } from "../utils";
 
@@ -83,7 +83,7 @@ export function registerPluginManagementCommands(
           }, selectedPlugin);
 
           // 等待页面更新
-          await new Promise(resolve => setTimeout(resolve, 500));
+          await sleep(500);
 
           // 检查可用按钮数量
           const buttonCount = await page.evaluate(() => {
@@ -120,7 +120,7 @@ export function registerPluginManagementCommands(
               (buttons[0] as HTMLElement).click(); // 第一次点击
             });
 
-            await new Promise(resolve => setTimeout(resolve, 1000)); // 等待一秒
+            await sleep(1000); // 等待一秒
 
             await page.evaluate(() => {
               const buttons = document.querySelectorAll('.right .menu-item:not(.disabled)');

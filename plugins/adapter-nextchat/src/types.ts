@@ -31,11 +31,3 @@ export interface Config {
   autoReplyKeywords?: { keyword: string }[];
   autoReplyContent?: string;
 }
-
-// 待处理响应接口
-export interface PendingResponse {
-  resolve: (content: string) => void;
-  messages: string[];
-  timer?: NodeJS.Timeout;
-  allowedElements: string[];
-}

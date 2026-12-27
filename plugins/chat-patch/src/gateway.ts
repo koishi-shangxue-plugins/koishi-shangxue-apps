@@ -121,13 +121,15 @@ export class SatoriGateway {
     })
 
     socket.addEventListener('message', (event) => {
+      if (this.stopped || this.socket !== socket) return
       void this.handleMessage(event.data).catch((error) => {
         this.logger.warn('Satori 事件处理失败:', error)
       })
     })
 
     socket.addEventListener('close', () => {
-      if (this.socket === socket) this.socket = undefined
+      if (this.socket !== socket) return
+      this.socket = undefined
       this.pingDispose?.()
       this.pingDispose = undefined
       this.setOnline(false)

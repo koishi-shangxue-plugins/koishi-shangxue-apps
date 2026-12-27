@@ -108,16 +108,13 @@ function dgluna(ctx: Context, config: Config) {
 
                         const userID = session.event.user.id
 
-                        // 如果已经存在连接，则返回提醒
-                        if ((ctx.dgluna.IsUserInRoom(userID) !== false)) {
-                                const dglab = await ctx.dgluna.Connect(endpoint)
-                                await ctx.dgluna.AddDglabToRoom(userID, dglab)
-                                await session.send("已添加新的连接。\n若需连接至默认服务器，请先【退出】后 再【连接DG】")
-                                return
-                        }
-
                         try {
-                                const dglab = await ctx.dgluna.Connect(endpoint)
+                                const dglab = await ctx.dgluna.Connect(endpoint, logger)
+                                if (ctx.dgluna.IsUserInRoom(userID)) {
+                                        await ctx.dgluna.AddDglabToRoom(userID, dglab)
+                                        await session.send("已添加新的连接。\n若需连接至默认服务器，请先【退出】后 再【连接DG】")
+                                        return
+                                }
                                 const uuid = await dglab.GetConnectionId()
                                 await ctx.dgluna.CreateRoom(userID, dglab)
                                 const image = await ctx.qrcode.generateQRCode(`https://www.dungeon-lab.com/app-download.php#DGLAB-SOCKET#${endpoint}/${uuid}`, 'Text')
@@ -241,7 +238,7 @@ function dgluna(ctx: Context, config: Config) {
                 .action(async ({ session }) => {
                         const userID = session.event.user.id
                         const connectionID = await ctx.dgluna.IsUserInRoom(userID)
-                        if (connectionID === null) {
+                        if (!connectionID) {
                                 await session.send("尚未创建Dg-Lab连接")
                                 return
                         }

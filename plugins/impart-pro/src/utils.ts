@@ -4,30 +4,23 @@ import { Context, Session } from 'koishi';
 import { Config } from './config';
 
 export async function updateUserCurrency(ctx: Context, uid: string, amount: number, currency: string) {
-  try {
-    const numericUserId = Number(uid);
-    if (amount > 0) {
-      await ctx.monetary.gain(numericUserId, amount, currency);
-    } else if (amount < 0) {
-      await ctx.monetary.cost(numericUserId, -amount, currency);
-    }
-  } catch (error) {
-    ctx.logger.error(`更新用户 ${uid} 的货币时出错: ${error}`);
+  const numericUserId = Number(uid);
+  if (!Number.isSafeInteger(numericUserId) || numericUserId <= 0) throw new Error('内部用户编号无效');
+  if (amount > 0) {
+    await ctx.monetary.gain(numericUserId, amount, currency);
+  } else if (amount < 0) {
+    await ctx.monetary.cost(numericUserId, -amount, currency);
   }
 }
 
 export async function getUserCurrency(ctx: Context, uid: string, currency: string): Promise<number> {
-  try {
-    const numericUserId = Number(uid);
-    const [data] = await ctx.database.get('monetary', {
-      uid: numericUserId,
-      currency,
-    }, ['value']);
-    return data ? data.value : 0;
-  } catch (error) {
-    ctx.logger.error(`获取用户 ${uid} 的货币时出错: ${error}`);
-    return 0;
-  }
+  const numericUserId = Number(uid);
+  if (!Number.isSafeInteger(numericUserId) || numericUserId <= 0) throw new Error('内部用户编号无效');
+  const [data] = await ctx.database.get('monetary', {
+    uid: numericUserId,
+    currency,
+  }, ['value']);
+  return data ? data.value : 0;
 }
 
 export async function updateChannelId(ctx: Context, userId: string, newChannelId: string): Promise<string[]> {
@@ -56,15 +49,14 @@ export async function isUserAllowed(ctx: Context, userId: string, channelId: str
 }
 
 export function checkPermission(session: Session, scope: string, allowedList: string[]): boolean {
-  const { userId, author } = session;
-  const role = author?.roles?.[0];
+  const roles = session.event.member?.roles ?? session.author?.roles ?? [];
+  const ids = roles.map(role => String(role.id ?? role.name ?? role));
+  const admin = ids.includes('admin') || ids.includes('owner');
   if (scope === 'all') return true;
-  if (scope === 'admin' && (role === 'admin' || role === 'owner')) return true;
-  if (scope === 'owner' && role === 'owner') return true;
-  if (scope === 'owner_admin' && (role === 'owner' || role === 'admin')) return true;
-  if (scope === 'onlybotowner' && allowedList.includes(userId)) return true;
-  if (scope === 'onlybotowner_admin_owner' && (allowedList.includes(userId) || role === 'owner' || role === 'admin')) return true;
-  return false;
+  if (scope === 'owner') return ids.includes('owner');
+  if (scope === 'admin' || scope === 'owner_admin') return admin;
+  if (scope === 'onlybotowner') return allowedList.includes(session.userId);
+  return scope === 'onlybotowner_admin_owner' && (admin || allowedList.includes(session.userId));
 }
 
 export function loggerinfo(ctx: Context, config: Config, message: string) {

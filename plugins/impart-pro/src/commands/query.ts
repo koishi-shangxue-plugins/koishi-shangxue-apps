@@ -29,10 +29,12 @@ export function applyQueryCommand(ctx: Context, config: Config) {
       }
 
       const [userRecord] = await ctx.database.get('impartpro', { userid: userId });
-      const balance = await getUserCurrency(ctx, userId, config.currency);
       if (!userRecord) {
         return session.text('.user-not-initialized', [h.at(userId)]);
       }
+      const uid = userId === session.userId ? session.user.id
+        : (await ctx.database.get('binding', { platform: session.platform, pid: userId }))[0]?.aid;
+      const balance = uid ? await getUserCurrency(ctx, String(uid), config.currency) : 0;
       return session.text('.user-info', [h.at(userId), userRecord.length.toFixed(2), userRecord.growthFactor.toFixed(2), balance.toFixed(2)]);
     });
 }

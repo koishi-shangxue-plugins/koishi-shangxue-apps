@@ -166,10 +166,10 @@ export function apply(ctx: Context, config: any) {
   if (config.enableAutoAuth) {
     ctx.middleware(async (session: Session<'id' | 'authority'>, next) => {
       if (config.middleware_true) { logInfo("使用前置中间件。") }
-      const sessionRoles = session.event?.member?.roles;
+      const sessionRoles = session.event?.member?.roles?.map(role => String(role.id ?? role.name ?? role));
       if (!sessionRoles) {
         // 延迟执行，等待用户字段加载完成
-        setTimeout(async () => {
+        ctx.setTimeout(async () => {
           try {
             const { user } = session;
             if (!user || user.id === undefined) {
@@ -185,7 +185,7 @@ export function apply(ctx: Context, config: any) {
       }
 
       // 延迟执行涉及用户字段的代码，不等待执行结果
-      setTimeout(async () => {
+      ctx.setTimeout(async () => {
         try {
           const { user } = session;
 

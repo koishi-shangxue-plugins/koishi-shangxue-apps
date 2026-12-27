@@ -46,7 +46,6 @@ export async function apply(ctx: Context, config: Config) {
 
   const database = new ChatDatabase(ctx, config, pluginLogger)
   await database.initialize()
-  await database.cleanupExcess()
   const contactCache = new ContactCacheService(ctx, database, pluginLogger)
 
   const media = new MediaManager(ctx, config, database, pluginLogger)
@@ -77,7 +76,7 @@ export async function apply(ctx: Context, config: Config) {
   ctx.on('dispose', async () => {
     gateway.dispose()
     selfMessages.dispose()
-    media.dispose()
+    await media.dispose()
     await database.dispose()
     pluginLogger.logInfo('chat-patch 已卸载')
   })

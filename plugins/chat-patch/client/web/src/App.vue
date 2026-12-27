@@ -199,7 +199,7 @@ import { computed, watch, onMounted, onUnmounted, shallowReactive, shallowRef, p
 import { Connector, login as loginInfo, loadConnectionHistory, loadConnectionFromHistory, deleteConnectionHistory, decodeStoredToken, loadContactsFromCache, loadGroupMembersFromCache } from './function/connect'
 import { Logger, popList, PopInfo, LogType } from './function/base'
 import { isDebugMode } from './function/debug'
-import { setLoginWaveTimer } from './function/msg'
+import { setLoginWaveTimer, clearLoginWaveTimer } from './function/msg'
 import { BaseChatInfoElem } from './function/elements/information'
 import { useConnectionStore } from './state/connection'
 import { useUIStore } from './state/ui'
@@ -550,6 +550,11 @@ function waveAnimation(wave: HTMLElement | null) {
  * 刷新页面 fps 数据
  * @param timestamp 时间戳
  */
+let animationFrame: number | undefined
+let loadingTimer: ReturnType<typeof setTimeout> | undefined
+let stopContactWatch: (() => void) | undefined
+const listeners = new AbortController()
+
 function rafLoop() {
     fps.value.ticks += 1
     //每30帧统计一次帧率
@@ -561,7 +566,7 @@ function rafLoop() {
         fps.value.ticks = 0
         fps.value.value = value
     }
-    requestAnimationFrame(rafLoop)
+    animationFrame = requestAnimationFrame(rafLoop)
 }
 
 /**
@@ -755,8 +760,9 @@ onMounted(() => {
     }, { immediate: true })
 
     // 页面加载完成后
-    window.onload = async () => {
+    const initialize = async () => {
         await backend.init() // Desktop：初始化客户端功能
+        if (listeners.signal.aborted) return
 
         // 初始化波浪动画
         setLoginWaveTimer(waveAnimation(
@@ -775,6 +781,7 @@ onMounted(() => {
         // 加载设置项
         const loadedConfig = await Option.load()
         const migratedBackground = await migrateInlineBackgroundImage(loadedConfig.chat_background)
+        if (listeners.signal.aborted) return
         if (migratedBackground) {
             loadedConfig.chat_background = migratedBackground
             Option.runAS('chat_background', migratedBackground)
@@ -802,15 +809,15 @@ onMounted(() => {
         logger.system('欢迎回来，开发者。Koishi Satori 聊天室正处于 ' + (dev ? 'development' : 'production') + ' 模式。正在为您加载更多功能。')
         const loadView = document.getElementById('load-view')
         loadView?.remove()
-        setTimeout(() => {
+        loadingTimer = setTimeout(() => {
             const mainBody = document.getElementById('base-app')?.children[0]
             const mainBg = document.getElementById('main-bg')
             mainBody?.classList.remove('onloading')
             mainBg?.classList.remove('onloading')
-            setTimeout(() => {
+            loadingTimer = setTimeout(() => {
                 const sideBar = document.getElementById('side-bar')
                 sideBar?.classList.remove('onloading')
-                setTimeout(() => {
+                loadingTimer = setTimeout(() => {
                     const devBar = document.getElementById('dev-bar')
                     devBar?.classList.remove('onloading')
                 }, 400)
@@ -829,6 +836,7 @@ onMounted(() => {
         if (backend.isMobile()) {
             // 我把 viewer 挂在 body 上，所以css也得改到 body 上
             const safeArea = await backend.call('SafeArea', 'getSafeArea', true)
+            if (listeners.signal.aborted) return
             if (safeArea) {
                 logger.add(LogType.DEBUG, '安全区域：', safeArea)
                 document.body.style.setProperty('--safe-area-top', safeArea.top + 'px')
@@ -891,7 +899,7 @@ onMounted(() => {
                     connectionStore.backTimes += 1
                     history.pushState('ssqqweb', '', location.href)
                 }
-            });
+            }, { signal: listeners.signal })
             if (history.state != 'ssqqweb') {
                 history.pushState('ssqqweb', '', location.href)
             }
@@ -905,7 +913,7 @@ onMounted(() => {
             document.getElementById('connect_btn')?.classList.add('afd')
         }
         // 其他状态监听
-        watch(() => Array.from(contactStore.baseOnMsgList, ([key, item]) => [
+        stopContactWatch = watch(() => Array.from(contactStore.baseOnMsgList, ([key, item]) => [
             key, item, item.channel_id, item.channelId, item.user_id, item.group_id,
             item.group_name, item.remark, item.nickname, item.avatar,
             item.always_top, item.time, item.py_start,
@@ -943,17 +951,24 @@ onMounted(() => {
             backend.call(undefined, 'win:setTitle', false, title)
         }
     }
-    // 页面关闭前
-    window.onbeforeunload = () => {
+    // 热重载时文档可能已经触发过 load。
+    if (document.readyState === 'complete') void initialize()
+    else window.addEventListener('load', initialize, { once: true, signal: listeners.signal })
+    window.addEventListener('beforeunload', () => {
         logger.system('开发者阁下—— 唔，阁下离开的太匆忙了！让我来帮开发者阁下收拾下东西吧。')
         new Notify().clear()
         if(import.meta.env.DEV) {
             Connector.close()
         }
-    }
+    }, { signal: listeners.signal })
 })
 
 onUnmounted(() => {
+    listeners.abort()
+    stopContactWatch?.()
+    clearTimeout(loadingTimer)
+    clearLoginWaveTimer()
+    if (animationFrame !== undefined) cancelAnimationFrame(animationFrame)
     // 移除全局点击事件监听器
     document.removeEventListener('click', handleClickOutside)
     window.removeEventListener('keydown', preventGlobalSelectAll, true)
@@ -963,165 +978,4 @@ onUnmounted(() => {
 //#endregion
 </script>
 
-<style scoped>
-/* 应用通知动画 */
-.appmsg-move,
-.appmsg-enter-active,
-.appmsg-leave-active {
-    transition: all 0.2s;
-}
-
-.appmsg-leave-active {
-    position: absolute;
-}
-
-.appmsg-enter-from,
-.appmsg-leave-to {
-    transform: translateX(-20px);
-    opacity: 0;
-}
-
-/* 标题栏变更动画 */
-.appbar-enter-active,
-.appbar-leave-active {
-    transition: all 0.2s;
-}
-
-.appbar-enter-from,
-.appbar-leave-to {
-    transform: translateY(-60px);
-}
-
-/* 弹窗动画 */
-.modal-enter-active {
-    transition: opacity 0.2s ease-out;
-}
-
-.modal-leave-active {
-    transition: opacity 0.2s ease-in;
-}
-
-.modal-leave-to {
-    opacity: 0;
-}
-
-.modal-enter-active .pop-box-body {
-    animation: panelSlideUp 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-.modal-leave-active .pop-box-body {
-    animation: panelSlideDown 0.2s cubic-bezier(0.4, 0, 0.6, 1);
-}
-
-.music-entry-small {
-    display: none;
-}
-.music-entry-cover {
-    width: 25px;
-    height: 25px;
-    border-radius: 6px;
-    object-fit: cover;
-    margin: 10px;
-}
-.music-entry-status {
-    transform: translateY(calc(-100% - 3px));
-    margin-bottom: calc(-100% + 10px);
-    background-color: transparent !important;
-    color: #545454 !important;
-}
-.music-entry-status.light {
-    color: #e5e5e5 !important;
-}
-.music-entry-always-hide {
-    display: none !important;
-}
-.music-entry-small-always-show {
-    display: flex !important;
-    margin-bottom: 10px !important;
-}
-.music-entry-small-always-show img {
-    width: 35px;
-    height: 35px;
-}
-.music-entry-small-always-show svg {
-    transform: translateY(calc(-100% - 10px));
-}
-
-.global-music-player {
-    position: fixed;
-    left: 90px;
-    bottom: 20px;
-    z-index: 33;
-    width: 350px;
-    max-height: min(72vh, 560px);
-    box-shadow: 0 0 10px var(--color-shader);
-    overflow: auto;
-}
-
-.music-player-float-enter-active,
-.music-player-float-leave-active {
-    transition: opacity 0.2s ease, transform 0.2s ease;
-}
-
-.music-player-float-enter-from,
-.music-player-float-leave-to {
-    opacity: 0;
-    transform: translateY(12px);
-}
-
-@media (max-width: 800px) {
-    .global-music-player {
-        left: 100px;
-        bottom: 60px;
-        width: calc(100vw - 200px);
-        max-height: min(66vh, 460px);
-    }
-}
-
-@media (max-width: 800px) {
-    .global-music-player {
-        left: 20px !important;
-        bottom: 60px;
-        width: calc(100vw - 70px);
-        max-height: min(66vh, 460px);
-    }
-    .music-entry-small {
-        margin-bottom: 10px !important;
-        display: flex;
-    }
-    .music-entry-small img {
-        width: 35px;
-        height: 35px;
-    }
-    .music-entry-small svg {
-        transform: translateY(calc(-100% - 10px));
-    }
-    .music-entry {
-        display: none;
-    }
-}
-
-@keyframes panelSlideUp {
-    from {
-        transform: translate(-50%, -20%) scale(0.95);
-        opacity: 0;
-    }
-
-    to {
-        transform: translate(-50%, -50%) scale(1);
-        opacity: 1;
-    }
-}
-
-@keyframes panelSlideDown {
-    from {
-        transform: translate(-50%, -50%) scale(1);
-        opacity: 1;
-    }
-
-    to {
-        transform: translate(-50%, -5%) scale(0.98);
-        opacity: 0;
-    }
-}
-</style>
+<style scoped src="./App.css"></style>

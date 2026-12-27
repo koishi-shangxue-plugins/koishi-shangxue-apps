@@ -1,9 +1,9 @@
-import { Context, h } from "koishi";
+import { Context, Universal, h } from "koishi";
 import { downloadAvatar } from "./database";
 import { getGameChangeImg } from "./image";
 import { PluginLogger } from "./logger";
 import { getSteamUserInfoByDatabase } from "./steam";
-import { GameChangeInfo, SteamUser, SteamUserInfo } from "./types";
+import { GameChangeInfo, SteamUserInfo } from "./types";
 import {
   endGameSession,
   formatPlayTime,
@@ -20,16 +20,28 @@ export interface SteamBroadcastConfig {
 
 type SteamPlayer = SteamUserInfo["response"]["players"][number];
 
+interface ChannelState {
+  game: string;
+  playTime?: string;
+}
+
+export interface Delivery {
+  steamId: string;
+  channels: Map<string, ChannelState>;
+}
+
 // 轮询 Steam 状态，并按用户绑定过的群组进行播报
 export async function pollSteamBroadcast(
   ctx: Context,
   config: SteamBroadcastConfig,
   logger: PluginLogger,
+  deliveries: Map<string, Delivery>,
   shouldStop: () => boolean,
 ): Promise<void> {
   // 先读取开启播报的频道，全部关闭时不发送任何 Steam 请求
   const channels = await ctx.database.get("channel", { usingSteam: true });
   if (channels.length === 0) {
+    deliveries.clear();
     logger.debug("没有开启 Steam 群播报的频道，跳过本轮轮询");
     return;
   }
@@ -43,6 +55,7 @@ export async function pollSteamBroadcast(
     user.effectGroups.some((channelId) => enabledChannelIds.has(channelId)),
   );
   if (allUserData.length === 0) {
+    deliveries.clear();
     logger.debug("开启播报的群组中没有已绑定的 Steam 用户，跳过本轮轮询");
     return;
   }
@@ -59,94 +72,107 @@ export async function pollSteamBroadcast(
   }
   if (shouldStop()) return;
 
-  const changes = await detectGameChanges(
-    ctx,
-    allUserData,
-    steamUserInfo,
-    config.useSteamName,
-    logger,
-    shouldStop,
-  );
-  if (Object.keys(changes).length === 0) {
-    logger.debug("本轮没有检测到游戏状态变化");
-    return;
+  const players = new Map(steamUserInfo.response.players.map(player => [player.steamid, player]));
+  const subscribed = new Set(allUserData.map(user => user.userId));
+  for (const id of deliveries.keys()) {
+    if (!subscribed.has(id)) deliveries.delete(id);
   }
 
-  for (const changeInfo of Object.values(changes)) {
+  for (const user of allUserData) {
     if (shouldStop()) return;
-
-    const user = allUserData.find((item) => item.userId === changeInfo.userId);
-    if (!user) continue;
-
-    const targetChannels = channels.filter((channel) =>
-      user.effectGroups.includes(channel.id),
-    );
-    if (targetChannels.length === 0) {
-      logger.warn(
-        `用户 ${user.userId} 的绑定群组未找到频道记录，暂不更新播报状态`,
-      );
-      continue;
+    const player = players.get(user.steamId);
+    // API 暂时遗漏用户时，不把缺失误判为下线。
+    if (!player) continue;
+    if (user.steamName !== player.personaname) {
+      await ctx.database.set("SteamUser", { steamId: user.steamId }, { steamName: player.personaname });
     }
 
-    const playerInfo = steamUserInfo.response.players.find(
-      (player) => player.steamid === user.steamId,
-    );
-    let allSucceeded = true;
+    const current = player.gameextrainfo?.trim() || "";
+    const previous = user.lastPlayedGame?.trim() || "";
+    let delivery = deliveries.get(user.userId);
+    if (delivery && delivery.steamId !== user.steamId) {
+      deliveries.delete(user.userId);
+      delivery = undefined;
+    }
+    if (current === previous && !delivery) continue;
+
+    const targetChannels = channels.filter(channel => user.effectGroups.includes(channel.id));
+    const destinationOf = (channel: typeof channels[number]) => JSON.stringify([channel.platform, channel.id]);
+    const targets = new Set(targetChannels.map(destinationOf));
+    delivery ??= { steamId: user.steamId, channels: new Map() };
+    for (const key of delivery.channels.keys()) {
+      if (!targets.has(key)) delivery.channels.delete(key);
+    }
+    const playTime = previous && previous !== current
+      ? await getCurrentPlayTime(ctx, user.userId, previous) : undefined;
+    if (shouldStop()) return;
+    deliveries.set(user.userId, delivery);
+    const userName = config.useSteamName ? player.personaname : user.userName;
+    const images = new Map<string, h | undefined>();
 
     for (const channel of targetChannels) {
       if (shouldStop()) return;
-
-      const directBot = ctx.bots[`${channel.platform}:${channel.assignee}`];
-      const bot =
-        directBot ||
-        Object.values(ctx.bots).find(
-          (item) =>
-            item.platform === channel.platform &&
-            (item.selfId === channel.assignee ||
-              item.user?.id === channel.assignee),
-        );
-
-      if (!bot) {
-        allSucceeded = false;
-        logger.warn(
-          `未找到群组 ${channel.id} 对应的机器人 ${channel.platform}:${channel.assignee}`,
-        );
-        continue;
-      }
-
-      const channelNickname = await getUserNickname(
-        ctx,
-        changeInfo.userId,
-        channel.id,
-      );
-      const textMessage = buildBroadcastText(
-        channelNickname || changeInfo.userName,
-        changeInfo,
-      );
+      const destination = destinationOf(channel);
+      // 离线群保留上次真正送达的游戏；状态再次改变时直接合并到最新状态。
+      const last = delivery.channels.get(destination) ?? { game: previous, playTime };
+      if (last.game === previous && !last.playTime) last.playTime = playTime;
+      delivery.channels.set(destination, last);
+      if (last.game === current) continue;
+      const change: GameChangeInfo = {
+        userId: user.userId,
+        userName,
+        status: !last.game ? "start" : current ? "change" : "stop",
+        oldGame: last.game || undefined,
+        newGame: current || undefined,
+        playTime: last.playTime,
+      };
+      const bot = ctx.bots[`${channel.platform}:${channel.assignee}`] ||
+        Object.values(ctx.bots).find(item => item.platform === channel.platform &&
+          (item.selfId === channel.assignee || item.user?.id === channel.assignee));
+      if (bot?.status !== Universal.Status.ONLINE) continue;
 
       try {
-        await sendBroadcast(
-          ctx,
-          bot,
-          channel.id,
-          textMessage,
-          playerInfo,
-          changeInfo,
-          config.broadcastWithImage,
-          logger,
-        );
-        logger.debug(
-          `已向群组 ${channel.id} 播报用户 ${changeInfo.userId}: ${textMessage}`,
-        );
+        const nickname = await getUserNickname(ctx, user.userId, channel.id);
+        if (shouldStop()) return;
+        const text = buildBroadcastText(nickname || userName, change);
+        if (config.broadcastWithImage) {
+          // 开始和切换都展示当前游戏；结束可能涉及不同游戏，按旧游戏复用图片。
+          const imageKey = current || last.game;
+          if (!images.has(imageKey)) {
+            images.set(imageKey, await getGameChangeImg(ctx, player, change).catch(error => {
+              logger.warn("生成游戏变化图片失败，降级为文字播报:", error);
+              return undefined;
+            }));
+          }
+        }
+        if (shouldStop()) return;
+        if (bot.status !== Universal.Status.ONLINE) continue;
+        const rendered = images.get(current || last.game);
+        const ids = await bot.sendMessage(channel.id, rendered ? [h.text(text), rendered] : text);
+        if (!ids?.length) throw new Error("未返回消息编号");
+        delivery.channels.set(destination, { game: current });
+        logger.debug(`已向群组 ${channel.id} 播报用户 ${user.userId}: ${text}`);
       } catch (error) {
-        allSucceeded = false;
         logger.warn(`向群组 ${channel.id} 发送消息失败:`, error);
       }
     }
 
-    if (allSucceeded) {
-      await acknowledgeGameChange(ctx, changeInfo, logger);
+    if (shouldStop()) return;
+    if (previous !== current) {
+      // 游戏会话独立于各群的发送结果，避免长期离线的群阻塞其他群。
+      try {
+        await ctx.database.set("SteamUser", { userId: user.userId }, { lastPlayedGame: current });
+      } catch (error) {
+        logger.error("更新 Steam 游戏状态失败:", error);
+        continue;
+      }
+      if (current) await startGameSession(ctx, user.userId, current);
+      else await endGameSession(ctx, user.userId);
     }
+    for (const [destination, state] of delivery.channels) {
+      if (state.game === current) delivery.channels.delete(destination);
+    }
+    if (!delivery.channels.size) deliveries.delete(user.userId);
   }
 }
 
@@ -175,79 +201,13 @@ export async function updatePlayerHeadshots(
   }
 }
 
-async function detectGameChanges(
-  ctx: Context,
-  allUserData: SteamUser[],
-  steamUserInfo: SteamUserInfo,
-  useSteamName: boolean,
-  logger: PluginLogger,
-  shouldStop: () => boolean,
-): Promise<Record<string, GameChangeInfo>> {
-  const players = new Map(
-    steamUserInfo.response.players.map((player) => [player.steamid, player]),
-  );
-  const changes: Record<string, GameChangeInfo> = {};
-
-  for (const userData of allUserData) {
-    if (shouldStop()) break;
-
-    const player = players.get(userData.steamId);
-    if (!player) {
-      logger.debug(`Steam API 未返回用户 ${userData.steamId} 的信息`);
-      continue;
-    }
-
-    if (userData.steamName !== player.personaname) {
-      await ctx.database.set(
-        "SteamUser",
-        { steamId: player.steamid },
-        { steamName: player.personaname },
-      );
-    }
-
-    const newGame = player.gameextrainfo?.trim() || "";
-    const oldGame = userData.lastPlayedGame?.trim() || "";
-    if (newGame === oldGame) continue;
-
-    const playTime = await getCurrentPlayTime(ctx, userData.userId);
-    const userName = useSteamName ? player.personaname : userData.userName;
-
-    if (newGame && !oldGame) {
-      changes[userData.userId] = {
-        userId: userData.userId,
-        userName,
-        status: "start",
-        newGame,
-      };
-    } else if (newGame && oldGame && newGame !== oldGame) {
-      changes[userData.userId] = {
-        userId: userData.userId,
-        userName,
-        status: "change",
-        oldGame,
-        newGame,
-        playTime,
-      };
-    } else if (!newGame && oldGame) {
-      changes[userData.userId] = {
-        userId: userData.userId,
-        userName,
-        status: "stop",
-        oldGame,
-        playTime,
-      };
-    }
-  }
-
-  return changes;
-}
-
 async function getCurrentPlayTime(
   ctx: Context,
   userId: string,
+  gameName: string,
 ): Promise<string | undefined> {
   const session = await getGameSession(ctx, userId);
-  if (!session) return undefined;
+  if (session?.gameName !== gameName) return undefined;
 
   const minutes = Math.floor((Date.now() - session.startTime) / 60000);
   return minutes > 0 ? formatPlayTime(minutes) : undefined;
@@ -270,59 +230,6 @@ function buildBroadcastText(
   return changeInfo.playTime
     ? `${displayName} 不玩 ${changeInfo.oldGame} 了，玩了 ${changeInfo.playTime}，开始玩 ${changeInfo.newGame} 了`
     : `${displayName} 不玩 ${changeInfo.oldGame} 了，开始玩 ${changeInfo.newGame} 了`;
-}
-
-async function sendBroadcast(
-  ctx: Context,
-  bot: (typeof ctx.bots)[string],
-  channelId: string,
-  textMessage: string,
-  playerInfo: SteamPlayer | undefined,
-  changeInfo: GameChangeInfo,
-  broadcastWithImage: boolean,
-  logger: PluginLogger,
-): Promise<void> {
-  let message: h.Fragment = textMessage;
-
-  if (playerInfo && broadcastWithImage) {
-    try {
-      const image = await getGameChangeImg(ctx, playerInfo, changeInfo);
-      message = [...h.parse(textMessage), image];
-    } catch (error) {
-      // 图片失败时仍发送文字播报
-      logger.warn("生成游戏变化图片失败，降级为文字播报:", error);
-    }
-  }
-
-  await bot.sendMessage(channelId, message);
-}
-
-async function acknowledgeGameChange(
-  ctx: Context,
-  changeInfo: GameChangeInfo,
-  logger: PluginLogger,
-): Promise<void> {
-  try {
-    if (changeInfo.status === "start") {
-      await startGameSession(ctx, changeInfo.userId, changeInfo.newGame || "");
-    } else if (changeInfo.status === "change") {
-      await endGameSession(ctx, changeInfo.userId);
-      await startGameSession(ctx, changeInfo.userId, changeInfo.newGame || "");
-    } else {
-      await endGameSession(ctx, changeInfo.userId);
-    }
-
-    await ctx.database.set(
-      "SteamUser",
-      { userId: changeInfo.userId },
-      { lastPlayedGame: changeInfo.newGame || "" },
-    );
-  } catch (error) {
-    logger.error(
-      `播报已发送，但更新用户 ${changeInfo.userId} 的游戏状态失败:`,
-      error,
-    );
-  }
 }
 
 async function downloadPlayerAvatar(

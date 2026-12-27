@@ -45,7 +45,6 @@ export function registerChatRoute(ctx: Context, config: Config) {
 
     try {
       // 记录请求信息
-      logDebug(`[${config.selfId}] 请求头:`, JSON.stringify(koaCtx.headers, null, 2))
       // 验证 token
       const authHeader = koaCtx.headers.authorization;
       const providedToken = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null;
@@ -78,7 +77,7 @@ export function registerChatRoute(ctx: Context, config: Config) {
         return;
       }
 
-      const body = (koaCtx.request as any).body as ChatCompletionRequest
+      const body = (koaCtx.request as { body?: ChatCompletionRequest }).body
       logDebug(`[${config.selfId}] 请求体:`, JSON.stringify(body, null, 2))
 
       // 验证请求格式

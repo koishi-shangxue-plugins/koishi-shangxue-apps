@@ -9,6 +9,6 @@ export const inject = ['logger',]
 export { Config } from './config'
 
 export function apply(ctx: Context, config: Config) {
-  registerDailyRestart(ctx, config)
-  registerIntervalRestart(ctx, config)
+  registerDailyRestart(ctx, config, ctx.logger(name))
+  registerIntervalRestart(ctx, config, ctx.logger(name))
 }

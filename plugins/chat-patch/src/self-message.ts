@@ -207,7 +207,7 @@ function forwardId(elements: unknown[]): string | undefined {
 }
 
 export class SelfMessageRecorder {
-  private wrapped = new Map<Bot, BotMethods>()
+  private wrapped = new Map<Bot, () => void>()
   private sequence = 0
 
   constructor(
@@ -243,9 +243,19 @@ export class SelfMessageRecorder {
       sendPrivateMessage: bot.sendPrivateMessage,
       deleteMessage: bot.deleteMessage,
     }
-    this.wrapped.set(bot, methods)
+    const keys = Object.keys(methods) as (keyof BotMethods)[]
+    const originals = keys.map(key => Object.getOwnPropertyDescriptor(bot, key))
+    // 发送方法来自原型时，跟随适配器或重启插件的热更新。
+    const inherited = !Object.prototype.hasOwnProperty.call(bot, 'sendMessage')
+    const sendMessage = (): BotSendMethod => {
+      if (!inherited) return methods.sendMessage
+      const prototype: Bot | null = Object.getPrototypeOf(bot)
+      return prototype?.sendMessage ?? methods.sendMessage
+    }
+    let active = true
 
     bot.createMessage = async (channelId, content, referrer, options) => {
+      if (!active) return methods.createMessage.call(bot, channelId, content, referrer, options)
       const sendOptions = this.prepareOptions(options)
       if (sendOptions.chatPatchId) {
         return methods.createMessage.call(bot, channelId, content, referrer, sendOptions)
@@ -257,7 +267,9 @@ export class SelfMessageRecorder {
         const ids = Array.isArray(messages)
           ? messages.map((item) => getMessageId(item)).filter((id) => id !== '')
           : []
-        await this.recordFromWrapper(bot, channelId, content, ids, options, 'create', localId)
+        if (active) await this.recordFromWrapper(bot, channelId, content, ids, options, 'create', localId).catch(error => {
+          this.logger.warn('同步机器人消息记录失败:', error)
+        })
         return messages
       } finally {
         delete sendOptions.chatPatchId
@@ -265,21 +277,27 @@ export class SelfMessageRecorder {
     }
 
     bot.deleteMessage = async (channelId, messageId) => {
+      if (!active) return methods.deleteMessage.call(bot, channelId, messageId)
       await methods.deleteMessage.call(bot, channelId, messageId)
-      await this.markSelfMessageRevoked(bot, channelId, messageId)
+      if (active) await this.markSelfMessageRevoked(bot, channelId, messageId).catch(error => {
+        this.logger.warn('同步机器人消息记录失败:', error)
+      })
     }
 
     bot.sendMessage = async (channelId, content, referrer, options) => {
+      if (!active) return sendMessage().call(bot, channelId, content, referrer, options)
       const sendOptions = this.prepareOptions(options)
       if (sendOptions.chatPatchId) {
-        return methods.sendMessage.call(bot, channelId, content, referrer, sendOptions)
+        return sendMessage().call(bot, channelId, content, referrer, sendOptions)
       }
       const localId = randomUUID()
       sendOptions.chatPatchId = localId
       try {
-        const ids = (await methods.sendMessage.call(bot, channelId, content, referrer, sendOptions))
+        const ids = (await sendMessage().call(bot, channelId, content, referrer, sendOptions))
           .filter((id) => id !== '')
-        await this.recordFromWrapper(bot, channelId, content, ids, options, 'send', localId)
+        if (active) await this.recordFromWrapper(bot, channelId, content, ids, options, 'send', localId).catch(error => {
+          this.logger.warn('同步机器人消息记录失败:', error)
+        })
         return ids
       } finally {
         delete sendOptions.chatPatchId
@@ -287,6 +305,7 @@ export class SelfMessageRecorder {
     }
 
     bot.sendPrivateMessage = async (userId, content, guildId, options) => {
+      if (!active) return methods.sendPrivateMessage.call(bot, userId, content, guildId, options)
       const sendOptions = this.prepareOptions(options)
       if (sendOptions.chatPatchId) {
         return methods.sendPrivateMessage.call(bot, userId, content, guildId, sendOptions)
@@ -296,26 +315,34 @@ export class SelfMessageRecorder {
       try {
         const ids = (await methods.sendPrivateMessage.call(bot, userId, content, guildId, sendOptions))
           .filter((id) => id !== '')
-        await this.recordFromWrapper(bot, userId, content, ids, options, 'private', localId)
+        if (active) await this.recordFromWrapper(bot, userId, content, ids, options, 'private', localId).catch(error => {
+          this.logger.warn('同步机器人消息记录失败:', error)
+        })
         return ids
       } finally {
         delete sendOptions.chatPatchId
       }
     }
+    const installed = keys.map(key => bot[key])
+    this.wrapped.set(bot, () => {
+      active = false
+      keys.forEach((key, i) => {
+        // 只撤销自己安装的包装，保留后来接管发送方法的插件。
+        if (bot[key] !== installed[i]) return
+        const descriptor = originals[i]
+        if (descriptor) Object.defineProperty(bot, key, descriptor)
+        else Reflect.deleteProperty(bot, key)
+      })
+    })
   }
 
   private unwrapBot(bot: Bot) {
-    const methods = this.wrapped.get(bot)
-    if (!methods) return
-    bot.createMessage = methods.createMessage
-    bot.sendMessage = methods.sendMessage
-    bot.sendPrivateMessage = methods.sendPrivateMessage
-    bot.deleteMessage = methods.deleteMessage
+    this.wrapped.get(bot)?.()
     this.wrapped.delete(bot)
   }
 
   private prepareOptions(options?: SendOptions): SendOptionsWithMeta {
-    return options ?? {} as SendOptionsWithMeta
+    return { ...options } as SendOptionsWithMeta
   }
 
   private async recordFromWrapper(

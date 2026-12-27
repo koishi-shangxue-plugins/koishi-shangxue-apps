@@ -1,4 +1,5 @@
 import type { Context, Universal } from 'koishi'
+import { requireNative } from '../native'
 import { requireBot, sameBot } from '../../bot-finder'
 import { conversationKey, decodeStringId, encodeChannelId, encodeStringId, resolveIdentity } from '../../overflow/ids'
 import { defaultMessageIdMapper } from '../../overflow/message-id-mapper'
@@ -183,18 +184,25 @@ export function createGroupHandlers(ctx: Context, config?: OneBotHandlerConfig):
       await bot.handleGuildMemberRequest(id, params.approve, params.reason)
       return {}
     },
-    set_group_whole_ban: async () => ({}),
-    set_group_admin: async () => ({}),
-    set_group_card: async () => ({}),
-    set_group_special_title: async () => ({}),
-    get_group_honor_info: async params => ({
-      group_id: Number((await group(params.group_id)).route.numeric),
-      current_talkative: null, talkative_list: [], performer_list: [], legend_list: [],
-      strong_newbie_list: [], emotion_list: [],
-    }),
-    get_group_system_msg: async () => ({ invited_requests: [], join_requests: [] }),
-    get_group_at_all_remain: async () => ({
-      can_at_all: true, remain_at_all_count_for_group: 10, remain_at_all_count_for_uin: 5,
-    }),
+    set_group_whole_ban: async params => {
+      const { bot, guildId } = await group(params.group_id)
+      await requireNative(bot, 'setGroupWholeBan')(guildId, params.enable ?? true)
+      return {}
+    },
+    set_group_admin: async params => {
+      const { bot, guildId, userId } = await member(params)
+      await requireNative(bot, 'setGroupAdmin')(guildId, userId, params.enable ?? true)
+      return {}
+    },
+    set_group_card: async params => {
+      const { bot, guildId, userId } = await member(params)
+      await requireNative(bot, 'setGroupCard')(guildId, userId, params.card ?? '')
+      return {}
+    },
+    set_group_special_title: async params => {
+      const { bot, guildId, userId } = await member(params)
+      await requireNative(bot, 'setGroupSpecialTitle')(guildId, userId, params.special_title ?? '', params.duration ?? -1)
+      return {}
+    },
   }
 }

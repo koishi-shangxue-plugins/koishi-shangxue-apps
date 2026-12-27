@@ -7,32 +7,11 @@ export function registerBackupScheduler(
   ctx: Context,
   config: Config,
   runner: BackupRunner,
-): () => void {
-  let disposed = false
-  const disposers = new Set<() => void>()
+): void {
+  if (!isScheduleTrigger(config.triggerMode)) return
 
-  const disposeAll = () => {
-    if (disposed) return
-    disposed = true
-    for (const dispose of disposers) dispose()
-    disposers.clear()
-  }
-
-  if (!isScheduleTrigger(config.triggerMode)) return disposeAll
-
+  // cron 自身在注入上下文收集清理函数，避免热重载时重复释放。
   ctx.inject(['cron'], (childCtx) => {
-    if (disposed) return
-
-    if (!childCtx.cron) return
-
-    const dispose = childCtx.cron(config.cronvalue, () => {
-      void runner()
-    })
-    disposers.add(dispose)
-    childCtx.on('dispose', () => {
-      disposers.delete(dispose)
-    })
+    childCtx.cron(config.cronvalue, () => { void runner() })
   })
-
-  return disposeAll
 }

@@ -6,11 +6,6 @@ import type { } from '@koishijs/plugin-notifier'
 import type { Config, ProviderIndex, ProviderEntry, ProviderModule, LoadedProvider } from './types'
 import { logInfo, logDebug, loggerError } from './logger'
 
-declare module 'koishi' {
-  interface Context {
-    notifier: any
-  }
-}
 
 let indexCache: ProviderIndex | null = null
 

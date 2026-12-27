@@ -1,0 +1,386 @@
+.umami-info-pan {
+    margin:-41px -15px -15px -15px;
+    padding: 0 !important;
+    flex-direction: row;
+    display: flex;
+    height: calc(100% + 30px);
+    background: var(--color-bg);
+    border-radius: 7px;
+    overflow: hidden;
+    z-index: -1;
+}
+.umami-info-pan > div:last-child {
+    flex: 1;
+    display: flex;
+}
+.type-list {
+    background: var(--color-card-2);
+    flex-direction: column;
+    padding: 10px;
+    display: flex;
+    z-index: 10;
+}
+.type-list > svg {
+    transition: all 0.3s;
+    cursor: pointer;
+    color: var(--color-font);
+    width: 15px;
+    height: 15px;
+    padding: 10px;
+    border-radius: 7px;
+    margin-bottom: 10px;
+}
+.type-list > svg:first-child {
+    width: 13px;
+    height: 13px;
+    border: 2px solid var(--color-main);
+}
+.type-list > svg.select {
+    background: var(--color-main);
+    color: var(--color-font-r);
+}
+.type-list.load > svg.select {
+    opacity: 0.5;
+}
+
+.detail-list {
+    background: var(--color-card-1);
+    flex-direction: column;
+    display: flex;
+    width: 30%;
+}
+.detail-list > p {
+    color: var(--color-font);
+    font-size: 1rem;
+    font-weight: bold;
+    display: block;
+    margin: 1rem;
+}
+.detail-list > span {
+    border-radius: 7px;
+    padding: 10px;
+    background: var(--color-card-2);
+    margin: 0 1rem 1rem 1rem;
+    font-size: 0.8rem;
+    color: var(--color-font-1);
+}
+
+.only-valid-data {
+    font-size: 0.8rem;
+    display: flex;
+    margin: 0 20px 20px 20px;
+}
+.only-valid-data > span {
+    flex: 1;
+}
+.only-valid-data > label {
+    --switch-height: 20px;
+    min-width: 35px;
+}
+.only-valid-data > label > div {
+    background: var(--color-card-2);
+}
+
+.time-select {
+    margin: 1rem;
+}
+.time-select > div {
+    position: relative
+}
+.time-select > div::after {
+    content: "";
+    position: absolute;
+    pointer-events: none;
+    right: 12px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 0;
+    height: 0;
+    border-left: 6px solid transparent;
+    border-right: 6px solid transparent;
+    border-top: 6px solid var(--color-font-2);
+}
+.time-select select {
+    -webkit-appearance: none;
+    -moz-appearance: none;
+    appearance: none;
+    background: var(--color-card-2);
+    border: none;
+    border-bottom: 1px solid var(--color-font-2);
+    color: var(--color-font);
+    font-size: 0.8rem;
+    padding: 0 10px;
+    border-radius: 7px;
+    width: 100%;
+    height: 30px;
+}
+.time-select select:disabled {
+    background: var(--color-card-1);
+    color: var(--color-font-2);
+    cursor: not-allowed;
+}
+.overview-time-select {
+    position: absolute;
+    bottom: 17px;
+    width: 25%;
+    max-width: 200px;
+    right: 80px;
+}
+.overview-time-select select {
+    background: var(--color-card-1);
+}
+.overview-time-select select:disabled {
+    background: var(--color-bg);
+    color: var(--color-font-2);
+    cursor: not-allowed;
+}
+.detail-list > .list {
+    overflow-y: scroll;
+    margin-right: 7px;
+    flex: 1;
+}
+
+.detail-list > .list > div {
+    transition: all 0.3s;
+    justify-content: space-between;
+    cursor: pointer;
+    margin: 0 1rem 5px 1rem;
+    flex-direction: row;
+    border-radius: 7px;
+    padding: 7px 10px;
+    align-items: center;
+    display: flex;
+}
+.detail-list > .list > div > span > span {
+    display: block;
+    font-size: 0.8rem;
+    color: var(--color-font-2);
+}
+.detail-list > .list > div:hover {
+    background: var(--color-card-2);
+}
+.detail-list > .list > div.select {
+    background: var(--color-main);
+    color: var(--color-font-r);
+}
+.detail-list > .list > div.select > span > span {
+    color: var(--color-font-2-r);
+}
+
+.view-pan {
+    background-image: url('../assets/img/stars.svg');
+    background-size: 100%;
+
+    justify-content: center;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 20px;
+    flex: 1;
+}
+.view-pan > svg {
+    display: none;
+}
+.view-pan > span {
+    display: block;
+    width: fit-content;
+    margin-bottom: 2rem;
+    font-size: 0.75rem;
+    background: var(--color-card-2);
+    padding: 5px 15px 5px 25px;
+    border-radius: 20px;
+}
+.view-pan > span::before {
+    content: '';
+    width: 0.75rem;
+    height: 0.75rem;
+    background: var(--color-green);
+    position: absolute;
+    border-radius: 100%;
+    margin-top: 1px;
+    margin-left: -17px;
+}
+.view-pan > a {
+    display: block;
+    width: 100%;
+    color: var(--color-font);
+    font-size: 1rem;
+    font-weight: bold;
+    margin: 0 1rem 1rem 1rem;
+}
+
+.pie-pan {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    flex-direction: column-reverse;
+}
+.pie-pan > x-vue-echarts {
+    width: 80%;
+    margin-top: -15%;
+}
+.pie-pan > a {
+    top: 5mm;
+    width: 80%;
+    position: absolute;
+    text-align: center;
+    background: var(--color-card-1);
+    padding: 10px;
+    border-radius: 7px;
+    font-size: 0.8rem;
+    color: var(--color-font-2);
+}
+
+.status {
+    margin-top: 1rem;
+    padding-bottom: 1rem;
+    width: calc(100% - 30px);
+    display: flex;
+    flex-direction: row;
+    justify-content: space-around;
+    flex-wrap: wrap;
+}
+.status > div {
+    flex-direction: column;
+    align-items: center;
+    display: flex;
+    margin: 10px;
+}
+.status > div > a {
+    font-weight: bold;
+    font-size: 1.3rem;
+}
+.status > div > span {
+    color: var(--color-font-2);
+    font-size: 0.8rem;
+}
+
+.website-metric {
+    border-top: 7px solid var(--color-main);
+    margin-bottom: -20px;
+    border-radius: 7px 7px 0 0;
+    padding: 0;
+    flex: 1;
+    overflow-y: scroll;
+    width: 100%;
+}
+.website-metric::-webkit-scrollbar {
+    display: none;
+}
+.website-metric > div {
+    justify-content: space-between;
+    margin: 0 0 5px 0;
+    flex-direction: row;
+    border-bottom: 1px solid var(--color-border);
+    padding: 7px 20px;
+    display: flex;
+}
+.website-metric > div:nth-child(odd) {
+    background: var(--color-card-1);
+}
+.website-metric > div:first-child {
+    background: var(--color-card-2);
+    font-weight: bold;
+}
+.website-metric > div > span {
+    width: 60%;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+.website-metric > div > div {
+    display: flex;
+    align-items: center;
+    margin: -7px 0;
+}
+.website-metric > div > div > a {
+    font-weight: bold;
+}
+.website-metric > div > div > div {
+    height: 100%;
+    margin: -10px 0;
+    border-left: 1px solid var(--color-font-2);
+    padding-left: 10px;
+    margin-left: 10px;
+    width: 3rem;
+    display: flex;
+    align-items: center;
+}
+.website-metric > div > div > div span {
+    font-size: 0.8rem;
+    color: var(--color-font-2);
+}
+
+@media (max-width: 800px) {
+    .umami-info-pan {
+        flex-direction: column-reverse !important;
+        margin: -46px -20px -20px -20px !important;
+        height: calc(100% + 40px) !important;
+    }
+    .umami-info-pan > div:last-child {
+        overflow-x: hidden;
+    }
+    .umami-info-pan > div:last-child > div:first-child {
+        transition: margin-left 0.3s;
+    }
+    .umami-info-pan > div:last-child.select > div:first-child {
+        margin-left: -100%;
+    }
+
+    .type-list {
+        background: var(--color-card-1) !important;
+        flex-direction: row !important;
+        padding: 10px !important;
+        justify-content: space-evenly;
+    }
+    .type-list > svg {
+        margin: 0;
+        padding: 13px;
+        height: 20px;
+        width: 20px;
+    }
+    .type-list > svg:first-child {
+        display: none !important;
+    }
+
+    .view-pan > a,
+    .detail-list > span {
+        font-size: 1.3rem;
+    }
+    .detail-list {
+        min-width: 100% !important;
+        background: var(--color-bg) !important;
+    }
+    .time-select > div {
+        height: 35px;
+    }
+    .time-select > div > select {
+        height: 35px;
+    }
+
+    .view-pan {
+        min-width: calc(100% - 40px) !important;
+        margin-top: 1.5rem;
+        justify-content: start;
+    }
+    .view-pan > svg {
+        display: block !important;
+        color: var(--color-font-r);
+        background: var(--color-main);
+        padding: 13px;
+        border-radius: 7px;
+        margin-top: 1.3rem;
+    }
+
+    .pie-pan {
+        height: 70%;
+    }
+
+    .overview-time-select {
+        bottom: 100px !important;
+        right: 20px !important;
+        width: 30% !important;
+    }
+}

@@ -268,30 +268,32 @@ function replaceHtmlTitle(htmlContent, replaceTitle) {
 async function HTMLtoPNG(words, paraphrase, replaceTitle = 0) {
       const browser = ctx.puppeteer.browser;
       const context = await browser.createBrowserContext();
-      const page = await context.newPage();
-      await page.setViewport({ width: 750, height: 250, deviceScaleFactor: 1 });
-      const filePath = path.join(__dirname,'newword.html');
-      let htmlContent = await fs.readFile(filePath, { encoding: 'utf-8' });
-      // 动态HTML
-      const wordHtml = words.split('').map(char => (char === '?' || char === '？') ? ' ' : char).map(char => `
-      <div class="word" data-v-1ac9b022>
-          <span class="line" data-v-1ac9b022></span>
-          <span class="line" data-v-1ac9b022></span>
-          <span class="text" data-v-1ac9b022>${char}</span>
-      </div>
-      `).join('');
-      htmlContent = replaceHtmlTitle(htmlContent, replaceTitle);
-      // 处理释义，添加换行
-      const paraphraseHtml = paraphrase.split('\n').map(line => `<div>${line}</div>`).join('<br>');
-      htmlContent = htmlContent.replace('<!--词语-->', wordHtml);
-      htmlContent = htmlContent.replace('<!--词语的释义-->', paraphraseHtml);
-      await page.setContent(htmlContent, { waitUntil: 'load' });
-      const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
-      await page.close();
-      await context.close();
-      if (Config.consoleinfo) {
-          logger.error(`\n${words}：\n ${paraphrase}`);
+      try {
+        const page = await context.newPage();
+        await page.setViewport({ width: 750, height: 250, deviceScaleFactor: 1 });
+        const filePath = path.join(__dirname, '../lib/newword.html');
+        let htmlContent = await fs.readFile(filePath, { encoding: 'utf-8' });
+        // 动态HTML
+        const wordHtml = words.split('').map(char => (char === '?' || char === '？') ? ' ' : char).map(char => `
+        <div class="word" data-v-1ac9b022>
+            <span class="line" data-v-1ac9b022></span>
+            <span class="line" data-v-1ac9b022></span>
+            <span class="text" data-v-1ac9b022>${char}</span>
+        </div>
+        `).join('');
+        htmlContent = replaceHtmlTitle(htmlContent, replaceTitle);
+        // 处理释义，添加换行
+        const paraphraseHtml = paraphrase.split('\n').map(line => `<div>${line}</div>`).join('<br>');
+        htmlContent = htmlContent.replace('<!--词语-->', wordHtml);
+        htmlContent = htmlContent.replace('<!--词语的释义-->', paraphraseHtml);
+        await page.setContent(htmlContent, { waitUntil: 'load' });
+        const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
+        if (Config.consoleinfo) {
+            logger.error(`\n${words}：\n ${paraphrase}`);
+        }
+        return imageBuffer;
+      } finally {
+        await context.close();
       }
-      return imageBuffer;
     }
 }

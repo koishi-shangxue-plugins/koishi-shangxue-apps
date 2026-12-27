@@ -1,4 +1,4 @@
-import { Context, Service } from "koishi"
+import { Context, Logger, Service } from "koishi"
 import { Config } from "./config"
 
 export type sendMsg = {
@@ -61,7 +61,10 @@ declare module "koishi" {
 }
 
 class DgLab {
-        private ctx: Context
+        private readonly bound: Promise<void>
+        private settle: () => void
+        private cancelTimeout: () => void
+        private closedReason?: string
         private ws: WebSocket
         private endpoint: string
         private connectionId: string
@@ -73,63 +76,69 @@ class DgLab {
         private softA: number
         private softB: number
 
-        constructor(ctx: Context, endpoint: string) {
-                this.ctx = ctx
+        constructor(ctx: Context, endpoint: string, private logger: Logger, private release: () => void) {
                 this.endpoint = endpoint
 
                 // 连接到默认dg-lab ws服务器
                 this.ws = ((): WebSocket => {
                         try {
-                                return this.ctx.http.ws(endpoint)
+                                return ctx.http.ws(endpoint)
                         } catch (error) {
                                 // 抛出错误
                                 throw new Error("无法连接至" + endpoint)
                         }
                 })()
 
+                // 绑定、错误、超时与卸载都会结束等待，多个调用共用同一次握手。
+                this.bound = new Promise(resolve => { this.settle = resolve })
+                this.cancelTimeout = ctx.setTimeout(() => this.Close("等待连接编号超时"), 10000)
                 this.connectInit()
         }
 
         private connectInit() {
                 this.ws.onopen = () => {
-                        this.ctx.logger.info("已创建新连接至", this.endpoint)
+                        this.logger.info("已创建新连接至", this.endpoint)
                 }
                 this.ws.onmessage = (event) => {
+                        if (this.closedReason) return
                         let message = null
 
                         try {
                                 message = JSON.parse(event.data)
                         } catch (error) {
-                                this.ctx.logger.error("无法解析消息: " + event.data)
+                                this.logger.error("无法解析消息: " + event.data)
                                 return
                         }
 
+                        if (!message || typeof message !== "object") return
                         switch (message.type) {
                                 case "bind":
                                         if (!message.targetId) {
-                                                // 绑定到目标
+                                                if (this.connectionId || typeof message.clientId !== "string" || !message.clientId) return
                                                 this.connectionId = message.clientId
-                                                this.ctx.logger.info(`[${this.connectionId}]已连接至${this.endpoint}`)
+                                                this.cancelTimeout()
+                                                this.settle()
+                                                this.logger.info(`[${this.connectionId}]已连接至${this.endpoint}`)
                                                 this.connectUrl = `https://www.dungeon-lab.com/app-download.php#DGLAB-SOCKET#${this.endpoint}/${this.connectionId}`
-                                                this.ctx.logger.info(`连接URL: ${this.connectUrl}`)
+                                                this.logger.info(`连接URL: ${this.connectUrl}`)
                                         } else {
                                                 if (message.clientId != this.connectionId) {
-                                                        this.ctx.logger.info('收到不正确的target消息' + message.message)
+                                                        this.logger.info('收到不正确的target消息' + message.message)
                                                         return
                                                 }
                                                 this.targetWSId = message.targetId
-                                                this.ctx.logger.info(`[${this.connectionId}]已绑定至${this.targetWSId}`)
+                                                this.logger.info(`[${this.connectionId}]已绑定至${this.targetWSId}`)
                                         }
                                         break
 
                                 case "break":
                                         if (message.targetId != this.targetWSId) return
-                                        this.ctx.logger.info(`[${this.connectionId}]连接已断开`)
+                                        this.logger.info(`[${this.connectionId}]连接已断开`)
                                         break
 
                                 case "error":
                                         if (message.targetId != this.targetWSId) return
-                                        this.ctx.logger.error(`[${this.connectionId}]发生错误: ${message.error}`)
+                                        this.logger.error(`[${this.connectionId}]发生错误: ${message.error}`)
                                         break
 
                                 case "msg":
@@ -142,7 +151,7 @@ class DgLab {
                                                 this.softA = numbers[2]
                                                 this.softB = numbers[3]
                                         } else if (message.message.includes("feedback")) {
-                                                this.ctx.logger.info(`[${this.connectionId}]设置波形: ${feedBackMsg[message.message]}`)
+                                                this.logger.info(`[${this.connectionId}]设置波形: ${feedBackMsg[message.message]}`)
 
                                                 let msg: feedbackMsg = {
                                                         type: "clientMsg",
@@ -196,28 +205,28 @@ class DgLab {
 
                                 case 'heartbeat':
                                         //心跳包
-                                        this.ctx.logger.debug("收到心跳")
+                                        this.logger.debug("收到心跳")
                                         break
 
                                 default:
-                                        this.ctx.logger.info("收到其他消息：" + JSON.stringify(message)) // 输出其他类型的消息到控制台
+                                        this.logger.info("收到其他消息：" + JSON.stringify(message)) // 输出其他类型的消息到控制台
                                         break
                         }
                 }
                 this.ws.onerror = () => {
-                        this.ctx.logger.error(`[${this.connectionId}]连接发生错误`)
+                        this.logger.error(`[${this.connectionId}]连接发生错误`)
+                        this.Close("连接发生错误")
                 }
                 this.ws.onclose = () => {
-                        this.ctx.logger.info(`[${this.connectionId}]连接已断开`)
+                        this.logger.info(`[${this.connectionId}]连接已断开`)
+                        this.finish("连接已断开")
                 }
         }
 
         public async GetConnectionId(): Promise<string> {
-                return new Promise((resolve) => {
-                        setTimeout(() => {
-                                if (this.connectionId) resolve(this.connectionId)
-                        }, 1000)
-                })
+                await this.bound
+                if (this.closedReason) throw new Error(this.closedReason)
+                return this.connectionId
         }
 
         public GetTargetId(): string {
@@ -310,9 +319,25 @@ class DgLab {
                 this.Send(msg)
         }
 
-        // 关闭连接
-        public Close() {
-                this.ws.close()
+        private finish(reason: string) {
+                if (this.closedReason) return
+                this.closedReason = reason
+                this.cancelTimeout()
+                this.settle()
+                this.ws.onopen = this.ws.onclose = this.ws.onmessage = null
+                // 关闭正在握手的连接时 ws 仍可能异步上报错误。
+                this.ws.onerror = () => {}
+                this.release()
+        }
+
+        public Close(reason = "连接已关闭") {
+                if (this.closedReason) return
+                this.finish(reason)
+                try {
+                        this.ws.close()
+                } catch (error) {
+                        this.logger.warn("关闭连接失败", error)
+                }
         }
 }
 
@@ -349,6 +374,13 @@ class Room {
                 return this.users.has(userId)
         }
 
+        public RemoveDevice(device: DgLab) {
+                for (const [id, item] of this.dglabs) {
+                        if (item === device) this.dglabs.delete(id)
+                }
+                return this.dglabs.size === 0
+        }
+
         public FindDglab(connectionId: string): boolean {
                 return this.dglabs.has(connectionId)
         }
@@ -358,31 +390,31 @@ class Room {
         }
 
         public ChangeStrength(channel: string, value: number) {
-                this.dglabs.forEach((dglab, key) => {
+                this.dglabs.forEach((dglab) => {
                         try {
                                 dglab.ChangeStrength(channel, value)
                         } catch (error) {
-                                this.dglabs.delete(key)
+                                dglab.Close()
                         }
                 })
         }
 
         public SetStrength(channel: string, value: number) {
-                this.dglabs.forEach((dglab, key) => {
+                this.dglabs.forEach((dglab) => {
                         try {
                                 dglab.SetStrength(channel, value)
                         } catch (error) {
-                                this.dglabs.delete(key)
+                                dglab.Close()
                         }
                 })
         }
 
         public SetWave(channel: string, wave: string, time: number) {
-                this.dglabs.forEach((dglab, key) => {
+                this.dglabs.forEach((dglab) => {
                         try {
                                 dglab.SetWave(channel, wave, time)
                         } catch (error) {
-                                this.dglabs.delete(key)
+                                dglab.Close()
                         }
                 })
         }
@@ -398,20 +430,42 @@ class Room {
 export default class DgLuna extends Service {
         private dglabs: Map<string, DgLab>
         private rooms: Set<Room>
+        private connections = new Set<DgLab>()
+        private disposed = false
         private endpoint: string
         constructor(ctx: Context, config: Config) {
                 super(ctx, "dgluna")
                 this.dglabs = new Map<string, DgLab>()
                 this.rooms = new Set<Room>()
                 this.endpoint = config.endpoint
+                ctx.on('dispose', () => {
+                        this.disposed = true
+                        for (const device of this.connections) device.Close("插件已卸载")
+                        for (const room of this.rooms) room.Close()
+                        for (const device of this.dglabs.values()) device.Close()
+                        this.rooms.clear()
+                        this.dglabs.clear()
+                        this.connections.clear()
+                })
         }
 
-        public async Connect(endpoint?: string): Promise<DgLab> {
+        public async Connect(endpoint?: string, logger = this.ctx.logger("dgluna")): Promise<DgLab> {
                 if (endpoint === undefined) {
                         endpoint = this.endpoint
                 }
 
-                const dglab = new DgLab(this.ctx, endpoint)
+                if (this.disposed) throw new Error("插件已卸载")
+                // 在握手前登记连接，异常断开时同步清除房间中的失效引用。
+                const dglab = new DgLab(this.ctx, endpoint, logger, () => {
+                        this.connections.delete(dglab)
+                        for (const [id, item] of this.dglabs) {
+                                if (item === dglab) this.dglabs.delete(id)
+                        }
+                        for (const room of this.rooms) {
+                                if (room.RemoveDevice(dglab)) this.rooms.delete(room)
+                        }
+                })
+                this.connections.add(dglab)
 
                 return dglab
         }
@@ -420,6 +474,7 @@ export default class DgLuna extends Service {
                 const room = new Room()
                 const connectionId = await dglab.GetConnectionId()
 
+                if (!this.connections.has(dglab)) throw new Error("连接已关闭")
                 room.AddUser(userId)
                 room.PushDglab(connectionId, dglab)
                 this.rooms.add(room)
@@ -439,19 +494,23 @@ export default class DgLuna extends Service {
         }
 
         public RemoveUserFromRoom(userId: string) {
-                this.rooms.forEach((room) => {
-                        if (room.FindUser(userId)) {
-                                room.RemoveUser(userId)
-                        }
-                })
+                this.UserExit(userId)
         }
 
-        public AddDglabToRoom(userId: string, dglab: DgLab) {
-                this.rooms.forEach(async (room) => {
-                        if (room.FindUser(userId)) {
-                                room.PushDglab(await dglab.GetConnectionId(), dglab)
-                        }
-                })
+        public async AddDglabToRoom(userId: string, dglab: DgLab) {
+                const rooms = [...this.rooms].filter(room => room.FindUser(userId))
+                const id = await dglab.GetConnectionId()
+                if (!this.connections.has(dglab)) throw new Error("连接已关闭")
+                let joined = false
+                for (const room of rooms) {
+                        if (!this.rooms.has(room) || !room.FindUser(userId)) continue
+                        room.PushDglab(id, dglab)
+                        joined = true
+                }
+                if (!joined) {
+                        dglab.Close()
+                        throw new Error("房间已退出")
+                }
         }
 
         public ChangeStrengthByRoom(userID: string, channel: string, strength: number) {

@@ -1,6 +1,6 @@
 import { Context, h, Schema } from 'koishi'
 import { } from 'koishi-plugin-puppeteer'
-import { } from 'koishi-plugin-basedata'
+
 
 import { promises as fs, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -40,7 +40,12 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 
-export function apply(ctx: Context, config: Config) {
+// 只依赖已注入的字体读取接口，不覆盖全局 Context 声明。
+interface FontService {
+  scope(name: string): { read(file: string, url: string): Promise<string> }
+}
+
+export function apply(ctx: Context & { basedata: FontService }, config: Config) {
   ctx.on('ready', async () => {
     const logger = ctx.logger('manosaba-memes');
     const assetPath = resolve(__dirname, '../assets');

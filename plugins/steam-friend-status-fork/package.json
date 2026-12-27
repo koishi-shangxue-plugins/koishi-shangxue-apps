@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-steam-friend-status-fork",
   "description": "查询群友steam状态。修改自 `koishi-plugin-steam-friend-status`",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",

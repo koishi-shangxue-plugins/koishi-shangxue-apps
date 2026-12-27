@@ -1,3 +1,4 @@
+import type { Settlement } from '../settlement';
 // src/commands/index.ts
 
 import { Context } from 'koishi';
@@ -11,7 +12,7 @@ import { applyLeaderboardCommands } from './leaderboard';
 import { applyQueryCommand } from './query';
 import { applyLockCommand } from './lock';
 
-export function applyCommands(ctx: Context, config: Config) {
+export function applyCommands(ctx: Context, config: Config, settlement: Settlement) {
   // i18n
   ctx.i18n.define("zh-CN", {
     commands: {
@@ -38,6 +39,10 @@ export function applyCommands(ctx: Context, config: Config) {
           "purchase-prompt": "你可以购买的最大长度为 {0} cm。请输入你想购买的长度：",
           "invalid-input": "输入无效，请输入一个有效的长度值。",
           "currency-not-enough-for-purchase": "你的货币不足以购买这么多长度，请输入一个较小的值。",
+          "purchase-pending": "你已有待确认的购买，请先完成上一次输入。",
+          "not-allowed": "你没有权限触发这个指令。",
+          "settlement-failed": "购买未完成，请稍后再试。",
+          "rollback-failed": "购买结算异常，请先联系管理员核对余额。",
           "purchase-success": "你花费了 {0} 货币，增加了 {1} cm。",
         },
       },
@@ -60,6 +65,12 @@ export function applyCommands(ctx: Context, config: Config) {
           "no-duel-target": "请指定一个决斗用户！\n示例：决斗  @猫猫",
           "target-not-initialized": "目标用户还没有数据，无法进行决斗。",
           "duel-cooldown": "你或目标用户处于冷却中，无法进行决斗。\n冷却还剩 {0} 秒。",
+          "not-initialized": "你还没有数据，请先进行初始化。",
+          "not-allowed": "你没有权限触发这个指令。",
+          "invalid-user": "请选择其他用户决斗。",
+          "invalid-user-format": "请使用 @用户 指定对手。",
+          "settlement-failed": "决斗结算未完成，请稍后再试。",
+          "rollback-failed": "决斗结算异常，请先联系管理员核对记录。",
           "duel-result": "{0} 决斗{1}！ <p>{2} {3}了 {4} cm， <p>{5} {6}了 {7} cm。<p> 战败方获得了 {8} 点经验（货币）。",
         },
       },
@@ -106,9 +117,9 @@ export function applyCommands(ctx: Context, config: Config) {
 
   // apply all commands
   applyInjectCommand(ctx, config);
-  applyMaintenanceCommand(ctx, config);
+  applyMaintenanceCommand(ctx, config, settlement);
   applyExerciseCommand(ctx, config);
-  applyDuelCommand(ctx, config);
+  applyDuelCommand(ctx, config, settlement);
   applyResetCommand(ctx, config);
   applyLeaderboardCommands(ctx, config);
   applyQueryCommand(ctx, config);

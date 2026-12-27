@@ -1,0 +1,160 @@
+/* 应用通知动画 */
+.appmsg-move,
+.appmsg-enter-active,
+.appmsg-leave-active {
+    transition: all 0.2s;
+}
+
+.appmsg-leave-active {
+    position: absolute;
+}
+
+.appmsg-enter-from,
+.appmsg-leave-to {
+    transform: translateX(-20px);
+    opacity: 0;
+}
+
+/* 标题栏变更动画 */
+.appbar-enter-active,
+.appbar-leave-active {
+    transition: all 0.2s;
+}
+
+.appbar-enter-from,
+.appbar-leave-to {
+    transform: translateY(-60px);
+}
+
+/* 弹窗动画 */
+.modal-enter-active {
+    transition: opacity 0.2s ease-out;
+}
+
+.modal-leave-active {
+    transition: opacity 0.2s ease-in;
+}
+
+.modal-leave-to {
+    opacity: 0;
+}
+
+.modal-enter-active .pop-box-body {
+    animation: panelSlideUp 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.modal-leave-active .pop-box-body {
+    animation: panelSlideDown 0.2s cubic-bezier(0.4, 0, 0.6, 1);
+}
+
+.music-entry-small {
+    display: none;
+}
+.music-entry-cover {
+    width: 25px;
+    height: 25px;
+    border-radius: 6px;
+    object-fit: cover;
+    margin: 10px;
+}
+.music-entry-status {
+    transform: translateY(calc(-100% - 3px));
+    margin-bottom: calc(-100% + 10px);
+    background-color: transparent !important;
+    color: #545454 !important;
+}
+.music-entry-status.light {
+    color: #e5e5e5 !important;
+}
+.music-entry-always-hide {
+    display: none !important;
+}
+.music-entry-small-always-show {
+    display: flex !important;
+    margin-bottom: 10px !important;
+}
+.music-entry-small-always-show img {
+    width: 35px;
+    height: 35px;
+}
+.music-entry-small-always-show svg {
+    transform: translateY(calc(-100% - 10px));
+}
+
+.global-music-player {
+    position: fixed;
+    left: 90px;
+    bottom: 20px;
+    z-index: 33;
+    width: 350px;
+    max-height: min(72vh, 560px);
+    box-shadow: 0 0 10px var(--color-shader);
+    overflow: auto;
+}
+
+.music-player-float-enter-active,
+.music-player-float-leave-active {
+    transition: opacity 0.2s ease, transform 0.2s ease;
+}
+
+.music-player-float-enter-from,
+.music-player-float-leave-to {
+    opacity: 0;
+    transform: translateY(12px);
+}
+
+@media (max-width: 800px) {
+    .global-music-player {
+        left: 100px;
+        bottom: 60px;
+        width: calc(100vw - 200px);
+        max-height: min(66vh, 460px);
+    }
+}
+
+@media (max-width: 800px) {
+    .global-music-player {
+        left: 20px !important;
+        bottom: 60px;
+        width: calc(100vw - 70px);
+        max-height: min(66vh, 460px);
+    }
+    .music-entry-small {
+        margin-bottom: 10px !important;
+        display: flex;
+    }
+    .music-entry-small img {
+        width: 35px;
+        height: 35px;
+    }
+    .music-entry-small svg {
+        transform: translateY(calc(-100% - 10px));
+    }
+    .music-entry {
+        display: none;
+    }
+}
+
+@keyframes panelSlideUp {
+    from {
+        transform: translate(-50%, -20%) scale(0.95);
+        opacity: 0;
+    }
+
+    to {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 1;
+    }
+}
+
+@keyframes panelSlideDown {
+    from {
+        transform: translate(-50%, -50%) scale(1);
+        opacity: 1;
+    }
+
+    to {
+        transform: translate(-50%, -5%) scale(0.98);
+        opacity: 0;
+    }
+}

@@ -1,7 +1,7 @@
 import type { Context, Session } from 'koishi'
 import type { Config, JrysData } from '../types'
 import { getFontDataUrl, getFontFormatFromDataUrl } from './font'
-import { getFormattedDate } from './jrys'
+import { formatLocalDate } from './jrys'
 
 /**
  * 生成运势卡片 HTML
@@ -12,7 +12,8 @@ export async function generateFortuneHTML(
   config: Config,
   dJson: JrysData,
   BackgroundURL_base64: string,
-  logInfo: (...args: any[]) => void
+  logInfo: (...args: any[]) => void,
+  now: Date,
 ): Promise<string> {
   // 获取字体 Data URL
   const { fontDataUrl, selectedFont } = await getFontDataUrl(ctx, config, logInfo)
@@ -43,7 +44,7 @@ color: transparent;
 }
 `
   }
-  const formattedDate = await getFormattedDate(logInfo)
+  const formattedDate = formatLocalDate(now).replace(/-/g, '/')
   let HTMLsource = `
 <!DOCTYPE html>
 <html lang="zh-CN">

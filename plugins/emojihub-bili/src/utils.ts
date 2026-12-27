@@ -66,19 +66,14 @@ export function replacePlaceholders(content, context, isRawMode = false) {
   return content;
 }
 
-export function getAllFiles(dir: string, fileList: string[] = []) {
-  const files = fs.readdirSync(dir);
-
-  files.forEach(file => {
-    const filePath = path.join(dir, file);
-    if (fs.statSync(filePath).isDirectory()) {
-      fileList = getAllFiles(filePath, fileList);
-    } else {
-      fileList.push(filePath);
-    }
-  });
-
-  return fileList;
+export async function getAllFiles(dir: string, recursive = true): Promise<string[]> {
+  const files: string[] = [];
+  for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
+    const file = path.join(dir, entry.name);
+    if (entry.isFile()) files.push(file);
+    else if (recursive && entry.isDirectory()) files.push(...await getAllFiles(file));
+  }
+  return files;
 }
 
 export function getVirtualFilename(filePath: string, rootFolderPath: string) {

@@ -10,7 +10,11 @@ export async function sendmarkdownMessage(
   logInfo(message)
   try {
     const { guild, user } = session.event
-    const { qq, qqguild, channelId } = session as any
+    type Sender = {
+      sendMessage(id: string, content: unknown): Promise<unknown>
+      sendPrivateMessage(id: string, content: unknown): Promise<unknown>
+    }
+    const { qq, qqguild, channelId } = session as Session & { qq?: Sender, qqguild?: Sender }
     if (guild?.id) {
       if (qq) return await qq.sendMessage(channelId, message)
       if (qqguild) return await qqguild.sendMessage(channelId, message)
@@ -48,11 +52,13 @@ export async function markdown(
     originalWidth = parseInt(sizeMatch[1], 10)
     originalHeight = parseInt(sizeMatch[2], 10)
   } else {
-    const canvasimage = await ctx.canvas.loadImage(imageToload || imageUrl)
-    // @ts-ignore
-    originalWidth = canvasimage.naturalWidth || canvasimage.width
-    // @ts-ignore
-    originalHeight = canvasimage.naturalHeight || canvasimage.height
+    const image = await ctx.canvas.loadImage(imageToload || imageUrl) as Awaited<ReturnType<typeof ctx.canvas.loadImage>> & { width?: number; height?: number }
+    try {
+      originalWidth = image.naturalWidth || image.width
+      originalHeight = image.naturalHeight || image.height
+    } finally {
+      await image.dispose()
+    }
   }
 
   if (config.markdown_button_mode === 'raw') {
@@ -110,11 +116,13 @@ export async function plainTextImageMarkdown(
     originalWidth = parseInt(sizeMatch[1], 10)
     originalHeight = parseInt(sizeMatch[2], 10)
   } else {
-    const canvasimage = await ctx.canvas.loadImage(imageToload || imageUrl)
-    // @ts-ignore
-    originalWidth = canvasimage.naturalWidth || canvasimage.width
-    // @ts-ignore
-    originalHeight = canvasimage.naturalHeight || canvasimage.height
+    const image = await ctx.canvas.loadImage(imageToload || imageUrl) as Awaited<ReturnType<typeof ctx.canvas.loadImage>> & { width?: number; height?: number }
+    try {
+      originalWidth = image.naturalWidth || image.width
+      originalHeight = image.naturalHeight || image.height
+    } finally {
+      await image.dispose()
+    }
   }
 
   const markdownMessage: any = {

@@ -5,7 +5,6 @@ import type { Config, JrysData } from '../types'
 import { recordOriginalImage } from './database'
 import { markdown, plainTextImageMarkdown, sendmarkdownMessage } from './markdown'
 import { bufferToDataUrl, encodeTimestamp, isHttpUrl } from './image'
-import { renderFortuneCardImage } from './render-card'
 
 function getPublicImageUrl(rawUrl: string): string {
   if (/response-content-type=image%2Fjpeg/i.test(rawUrl)) {
@@ -86,11 +85,10 @@ export async function sendImageMessage(
     return
   }
 
-  const renderBuffer = await renderFortuneCardImage(ctx, session, config, dJson, imageBuffer, imageMimeType, logInfo)
-  const imageMessage = h.image(renderBuffer, 'image/png')
+  const imageMessage = h.image(imageBuffer, 'image/png')
 
   if (config.markdown_button_mode === 'raw' && session.platform === 'qq') {
-    const renderDataUrl = bufferToDataUrl(renderBuffer, 'image/png')
+    const renderDataUrl = bufferToDataUrl(imageBuffer, 'image/png')
     const transformed = await ctx.assets.transform(String(h.image(renderDataUrl, { file: 'jrys-prpr-card.png' })))
 
     const publicUrl = getPublicImageUrl(extractImageUrl(transformed))
@@ -145,7 +143,7 @@ export async function sendImageMessage(
         messageTime,
         backgroundURL: BackgroundURL,
       }, logInfo)
-      await session.send(hintText3)
+      await session.send(hintText3).catch(error => logInfo('原图提示发送失败', error))
       return
     }
     default: {

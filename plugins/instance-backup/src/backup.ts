@@ -4,25 +4,31 @@ import type { BackupRunResult, BackupRunner } from './commands'
 import type { Config } from './config'
 import { commitBackupSnapshot, ensureGitRepository, isGitAvailable } from './git'
 import type { PluginLogger } from './logger'
-import { createLocalBackup, resolveBackupDirectory } from './local'
+import { createLocalBackup, prepareBackupDirectory, resolveBackupDirectory } from './local'
+
+// 同目录的不同插件实例也要串行，避免同时修改 Git 索引和快照。
+const running = new Map<string, Promise<BackupRunResult>>()
 
 export function createBackupRunner(
   ctx: Context,
   config: Config,
   logger: PluginLogger,
 ): BackupRunner {
-  let gitAvailable: boolean | null = null
-  const gitDetection = isGitAvailable(logger)
-  let activeRun: Promise<BackupRunResult> | null = null
+  let gitDetection: Promise<boolean> | undefined
+  let activeRun: Promise<BackupRunResult> | undefined
+  const controller = new AbortController()
+  const signal = controller.signal
+  ctx.on('dispose', async () => {
+    controller.abort()
+    await activeRun
+  })
 
   const performBackup = async (): Promise<BackupRunResult> => {
-    // 启动插件时即开始检测 Git 环境，首次备份时等待检测结果
-    if (gitAvailable === null) {
-      gitAvailable = await gitDetection
-    }
-
     try {
-      const backupDir = resolveBackupDirectory(ctx.baseDir, config)
+      signal.throwIfAborted()
+      const backupDir = await prepareBackupDirectory(ctx.baseDir, config)
+      const gitAvailable = await (gitDetection ??= isGitAvailable(logger))
+      signal.throwIfAborted()
       const gitReady = gitAvailable ? await ensureGitRepository(backupDir, logger) : false
       const snapshotTime = new Date().toISOString()
 
@@ -31,7 +37,8 @@ export function createBackupRunner(
         ? await commitBackupSnapshot(backupDir, `备份前快照 ${snapshotTime}`, logger)
         : null
 
-      const localResult = await createLocalBackup(ctx, config, logger)
+      signal.throwIfAborted()
+      const localResult = await createLocalBackup(ctx, config, logger, signal)
       logger.debug(`本地备份目录：${localResult.backupDir}`)
 
       const postResult = gitReady
@@ -53,21 +60,34 @@ export function createBackupRunner(
       logger.info(message)
       return { ok: true, message }
     } catch (error) {
+      if (signal.aborted) return { ok: false, message: '已取消备份' }
       logger.error('备份失败：', error)
       return { ok: false, message: '备份失败，请查看日志' }
     }
   }
 
   return async (): Promise<BackupRunResult> => {
+    if (signal.aborted) return { ok: false, message: '插件已卸载' }
     // 短时间内重复触发时复用正在执行的备份，避免 Git 索引锁冲突
     if (activeRun) {
       logger.debug('已有备份任务正在执行，本次指令将复用当前备份结果')
       return activeRun
     }
 
-    activeRun = performBackup().finally(() => {
-      activeRun = null
+    let key: string
+    try {
+      const target = resolveBackupDirectory(ctx.baseDir, config)
+      key = process.platform === 'win32' ? target.toLowerCase() : target
+    } catch (error) {
+      logger.error('备份路径无效', error)
+      return { ok: false, message: '备份路径无效' }
+    }
+    const previous = running.get(key)
+    activeRun = Promise.resolve(previous).then(performBackup).finally(() => {
+      if (running.get(key) === activeRun) running.delete(key)
+      activeRun = undefined
     })
+    running.set(key, activeRun)
     return activeRun
   }
 }

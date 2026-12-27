@@ -1,4 +1,5 @@
 import type { Context, Universal } from 'koishi'
+import { requireNative } from '../native'
 import { requireBot } from '../../bot-finder'
 import { logInfo } from '../../index'
 import { encodeStringId, normalizeSelfId, resolveIdentity } from '../../overflow/ids'
@@ -61,9 +62,15 @@ export function createUserHandlers(ctx: Context, config?: OneBotHandlerConfig): 
       await bot.handleFriendRequest(id, params.approve, params.remark)
       return {}
     },
-    delete_friend: async () => ({}),
-    send_like: async () => ({}),
-    get_unidirectional_friend_list: async () => [],
-    delete_unidirectional_friend: async () => ({}),
+    delete_friend: async params => {
+      const route = await resolveIdentity(ctx, 'user', params.user_id)
+      await requireNative(requireBot(ctx, route), 'deleteFriend')(route.rawId)
+      return {}
+    },
+    send_like: async params => {
+      const route = await resolveIdentity(ctx, 'user', params.user_id)
+      await requireNative(requireBot(ctx, route), 'sendLike')(route.rawId, params.times ?? 1)
+      return {}
+    },
   }
 }

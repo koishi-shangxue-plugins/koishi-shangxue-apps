@@ -25,11 +25,19 @@ export async function transformUrl(bot: NextChatBot, elementString: string): Pro
 
     // 调用 assets.transform，传入元素字符串
     const transformPromise = bot.ctx.assets.transform(elementString)
+    const signal = bot.signal
+    let cancel: () => void
+    let interrupt: () => void
     const timeoutPromise = new Promise<string>((_, reject) => {
-      setTimeout(() => reject(new Error('转存超时')), 30000)
+      interrupt = () => reject(new Error('转存已停止'))
+      cancel = bot.ctx.setTimeout(() => reject(new Error('转存超时')), 30000)
+      if (signal.aborted) interrupt()
+      else signal.addEventListener('abort', interrupt, { once: true })
     })
-
-    const transformed = await Promise.race([transformPromise, timeoutPromise])
+    const transformed = await Promise.race([transformPromise, timeoutPromise]).finally(() => {
+      cancel()
+      signal.removeEventListener('abort', interrupt)
+    })
     const duration = Date.now() - startTime
 
     // 从转换后的字符串中提取 URL

@@ -1,56 +1,52 @@
-// src/commands/maintenance.ts
+import { $, Context } from 'koishi';
+import type { Config } from '../config';
+import type { Settlement } from '../settlement';
+import { isUserAllowed, getUserCurrency, updateUserCurrency } from '../utils';
 
-import { Context } from 'koishi';
-import { Config } from '../config';
-import { isUserAllowed, getUserCurrency, updateUserCurrency, updateChannelId } from '../utils';
-
-export function applyMaintenanceCommand(ctx: Context, config: Config) {
+export function applyMaintenanceCommand(ctx: Context, config: Config, settlement: Settlement) {
   ctx.command(`impartpro/${config.commandList.command2}`)
     .userFields(["id", "name", "permissions"])
-    .action(async ({ session }) => {
+    .action(({ session }) => settlement.purchase(session, async () => {
       const userId = session.userId;
       if (!await isUserAllowed(ctx, userId, session.channelId)) {
-        if (config.notallowtip) {
-          return session.text('.not-allowed');
-        }
+        if (config.notallowtip) return session.text('.not-allowed');
         return;
       }
 
-      let [userRecord] = await ctx.database.get('impartpro', { userid: userId });
-      if (!userRecord) {
-        return session.text('.not-initialized');
-      }
+      const [record] = await ctx.database.get('impartpro', { userid: userId });
+      if (!record) return session.text('.not-initialized');
+      const uid = String(session.user.id);
+      const rate = config.maintenanceCostPerUnit;
+      const available = await getUserCurrency(ctx, uid, config.currency);
+      const maximum = Math.floor(available * rate);
+      if (!Number.isFinite(maximum) || maximum <= 0) return session.text('.insufficient-currency');
 
-      const userCurrency = await getUserCurrency(ctx, userId, config.currency);
-      const costPerUnit = config.maintenanceCostPerUnit;
+      await session.send(session.text('.purchase-prompt', [maximum]));
+      const response = (await session.prompt())?.trim();
+      const length = Number(response);
+      if (!/^\d+$/.test(response ?? '') || !Number.isSafeInteger(length) || length <= 0) return session.text('.invalid-input');
+      if (length > maximum) return session.text('.currency-not-enough-for-purchase');
 
-      const maxPurchasableLength = Math.floor(userCurrency / (1 / costPerUnit));
-
-      if (maxPurchasableLength <= 0) {
-        return session.text('.insufficient-currency');
-      }
-
-      await session.send(session.text('.purchase-prompt', [maxPurchasableLength]));
-
-      const response = await session.prompt();
-      const desiredLength = parseInt(response);
-
-      if (isNaN(desiredLength) || desiredLength <= 0) {
-        return session.text('.invalid-input');
-      }
-
-      if (desiredLength > maxPurchasableLength) {
-        return session.text('.currency-not-enough-for-purchase');
-      }
-
-      userRecord.length += desiredLength;
-      await updateUserCurrency(ctx, userId, -desiredLength / costPerUnit, config.currency);
-
-      await ctx.database.set('impartpro', { userid: userId }, {
-        length: userRecord.length,
-        channelId: await updateChannelId(ctx, userId, session.channelId),
+      return settlement.run(session, async save => {
+        // 输入期间余额、频道和权限可能已变化。
+        if (!await isUserAllowed(ctx, userId, session.channelId)) {
+          if (config.notallowtip) return session.text('.not-allowed');
+          return;
+        }
+        const [latest] = await ctx.database.get('impartpro', { userid: userId });
+        if (!latest) return session.text('.not-initialized');
+        const amount = length / rate;
+        const balance = await getUserCurrency(ctx, uid, config.currency);
+        if (balance < amount) return session.text('.currency-not-enough-for-purchase');
+        const channelId = [...new Set([...(latest.channelId ?? []), session.channelId])];
+        const result = session.text('.purchase-success', [amount, length]);
+        await updateUserCurrency(ctx, uid, -amount, config.currency);
+        save(() => updateUserCurrency(ctx, uid, amount, config.currency));
+        const write = await ctx.database.set('impartpro', { userid: userId }, row => ({
+          length: $.add(row.length, length), channelId,
+        }));
+        if (write?.matched === 0) throw new Error('购买时用户记录已失效');
+        return result;
       });
-
-      return session.text('.purchase-success', [desiredLength / costPerUnit, desiredLength]);
-    });
+    }));
 }

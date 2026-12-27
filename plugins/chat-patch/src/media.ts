@@ -126,6 +126,10 @@ export class MediaManager {
   private mediaDir: string
   private uploadDir: string
   private cleanupTimer?: () => void
+  private stopped = false
+  private cleaning?: Promise<void>
+  private downloads = new Map<string, Promise<string | null>>()
+  private controllers = new Set<AbortController>()
 
   constructor(
     private ctx: Context,
@@ -192,16 +196,19 @@ export class MediaManager {
       koa.body = createReadStream(filePath)
     })
 
-    this.cleanupTimer = this.ctx.setInterval(() => {
-      void this.cleanup()
-    }, 10 * 60 * 1000)
-
-    // 每次插件启动时先按全局文件数清理一次
-    void this.cleanup()
+    const clean = () => {
+      if (this.stopped || this.cleaning) return
+      this.cleaning = this.cleanup().finally(() => { this.cleaning = undefined })
+    }
+    this.cleanupTimer = this.ctx.setInterval(clean, 10 * 60 * 1000)
+    clean()
   }
 
-  dispose() {
+  async dispose() {
+    this.stopped = true
     this.cleanupTimer?.()
+    for (const controller of this.controllers) controller.abort()
+    await Promise.allSettled([...this.downloads.values(), this.cleaning])
   }
 
   async clearAll() {
@@ -214,17 +221,28 @@ export class MediaManager {
     this.logger.logInfo('媒体缓存目录已全部清空')
   }
 
-  async cacheUrl(url: string, channelId = ''): Promise<string | null> {
-    try {
-      const filePath = await this.resolveAndDownload(url, channelId)
-      if (filePath) {
-        await this.database.recordMedia(url, filePath, channelId)
-      }
+  cacheUrl(url: string, channelId = ''): Promise<string | null> {
+    if (this.stopped) return Promise.resolve(null)
+    const pending = this.downloads.get(url)
+    if (pending) return pending
+
+    // 同一个 URL 同时被消息和页面请求时共用一次下载。
+    const controller = new AbortController()
+    this.controllers.add(controller)
+    const cancel = this.ctx.setTimeout(() => controller.abort(), 60000)
+    const task = this.resolveAndDownload(url, controller.signal).then(async filePath => {
+      if (filePath && !this.stopped) await this.database.recordMedia(url, filePath, channelId)
       return filePath
-    } catch (error) {
-      this.logger.warn('媒体缓存失败:', url, error)
+    }).catch(error => {
+      if (!controller.signal.aborted) this.logger.warn('媒体缓存失败:', url, error)
       return null
-    }
+    }).finally(() => {
+      cancel()
+      this.controllers.delete(controller)
+      this.downloads.delete(url)
+    })
+    this.downloads.set(url, task)
+    return task
   }
 
   // 收到或发送消息时立即预缓存富媒体，避免等前端渲染时原 URL 已过期
@@ -238,7 +256,7 @@ export class MediaManager {
     return [...urls]
   }
 
-  private async resolveAndDownload(url: string, channelId: string): Promise<string | null> {
+  private async resolveAndDownload(url: string, signal: AbortSignal): Promise<string | null> {
     try {
       await fs.mkdir(this.mediaDir, { recursive: true })
       const localSource = toLocalFilePath(url)
@@ -251,28 +269,29 @@ export class MediaManager {
             await fs.copyFile(localSource, filePath)
           }
         }
-        await this.database.recordMedia(url, filePath, channelId)
         this.logger.logInfo('本地媒体已缓存:', filePath)
         return filePath
       }
       const cached = await this.database.getMediaPath(url)
       if (cached && await this.exists(cached)) {
-        return this.migrateCachedMedia(url, cached, channelId)
+        return this.migrateCachedMedia(url, cached)
       }
 
       const hash = createHash('md5').update(url).digest('hex')
       const urlExt = path.extname(new URL(url).pathname)
       const fallbackPath = path.join(this.mediaDir, `${hash}${urlExt || '.bin'}`)
       if (await this.exists(fallbackPath)) {
-        return this.migrateCachedMedia(url, fallbackPath, channelId)
+        return this.migrateCachedMedia(url, fallbackPath)
       }
 
       const response = await fetch(url, {
+        signal,
         headers: {
           'User-Agent': 'Mozilla/5.0 KoishiChatPatch/1.0',
         },
       })
       if (!response.ok) {
+        await response.body?.cancel()
         return null
       }
       if (!response.body) return null
@@ -283,7 +302,8 @@ export class MediaManager {
       const filename = `${hash}${ext}`
       const filePath = path.join(this.mediaDir, filename)
       if (await this.exists(filePath)) {
-        return this.migrateCachedMedia(url, filePath, channelId)
+        detected.destroy()
+        return this.migrateCachedMedia(url, filePath)
       }
       const tempPath = path.join(this.mediaDir, `${hash}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`)
       try {
@@ -311,7 +331,7 @@ export class MediaManager {
     return ext && ext !== '.bin' ? ext.toLowerCase() : '.bin'
   }
 
-  private async migrateCachedMedia(url: string, filePath: string, channelId: string): Promise<string> {
+  private async migrateCachedMedia(url: string, filePath: string): Promise<string> {
     try {
       const ext = await this.detectExtensionFromFile(filePath)
       const currentExt = path.extname(filePath).toLowerCase()
@@ -327,7 +347,6 @@ export class MediaManager {
       } else {
         await fs.rename(filePath, newPath)
       }
-      await this.database.recordMedia(url, newPath, channelId)
       return newPath
     } catch (error) {
       this.logger.warn('旧媒体缓存重命名失败:', url, error)
@@ -342,7 +361,7 @@ export class MediaManager {
         try {
           const entries = await fs.readdir(dir, { withFileTypes: true })
           for (const entry of entries) {
-            if (!entry.isFile()) continue
+            if (!entry.isFile() || entry.name.endsWith('.tmp')) continue
             const filePath = path.join(dir, entry.name)
             try {
               const stat = await fs.stat(filePath)
@@ -400,19 +419,20 @@ export class MediaManager {
         if (!picked) break
       }
 
-      let removed = 0
+      const removed: string[] = []
       for (const file of allFiles) {
+        if (this.stopped) break
         if (keep.has(file.filePath)) continue
         try {
           await fs.unlink(file.filePath)
-          removed += 1
-        } catch {
-          // 文件可能已被外部删除
+          removed.push(file.filePath)
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') removed.push(file.filePath)
         }
-        await this.database.removeMediaByPath(file.filePath).catch(() => undefined)
       }
-      if (removed > 0) {
-        this.logger.logInfo('媒体缓存已清理', removed, '个文件')
+      if (removed.length) {
+        await this.database.removeMediaByPaths(removed)
+        this.logger.logInfo('媒体缓存已清理', removed.length, '个文件')
       }
     } catch {
       // 清理失败时不阻塞插件启动

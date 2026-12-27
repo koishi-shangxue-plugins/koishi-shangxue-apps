@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <style>
+    body {
+      background-color: black;
+      color: white;
+      font-family: Arial, sans-serif;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      height: 100vh;
+      margin: 0;
+    }
+    .container {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 10px;
+      padding: 20px;
+      width: 1080px;
+      height: 1920px;
+      box-sizing: border-box;
+    }
+    .keyword {
+      overflow-wrap: anywhere;
+      text-align: left;
+      white-space: pre-wrap;
+      background-color: #333;
+      padding: 10px;
+      border-radius: 5px;
+      font-size: 40px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <template id="item"><div class="keyword"></div></template>
+  </div>
+</body>
+</html>

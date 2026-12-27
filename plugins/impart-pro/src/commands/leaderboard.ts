@@ -152,17 +152,20 @@ export function applyLeaderboardCommands(ctx: Context, config: Config) {
           `;
 
         const page = await ctx.puppeteer.page();
-        await page.setContent(leaderboardHTML, { waitUntil: 'domcontentloaded' });
-        const leaderboardElement = await page.$('.container');
-        const boundingBox = await leaderboardElement.boundingBox();
-        await page.setViewport({
-          width: Math.ceil(boundingBox.width),
-          height: Math.ceil(boundingBox.height),
-        });
-        const imgBuf = await leaderboardElement.screenshot({ captureBeyondViewport: false });
-        const leaderboardImage = h.image(imgBuf, 'image/png');
-        await page.close();
-        return leaderboardImage;
+        try {
+          await page.setContent(leaderboardHTML, { waitUntil: 'domcontentloaded' });
+          const leaderboardElement = await page.$('.container');
+          const boundingBox = await leaderboardElement.boundingBox();
+          await page.setViewport({
+            width: Math.ceil(boundingBox.width),
+            height: Math.ceil(boundingBox.height),
+          });
+          const imgBuf = await leaderboardElement.screenshot({ captureBeyondViewport: false });
+          const leaderboardImage = h.image(imgBuf, 'image/png');
+          return leaderboardImage;
+        } finally {
+          await page.close();
+        }
       } else {
         const leaderboard = rankData.map(record => `${record.order}. ${record.username}: ${record.milliliter} mL`).join('\n');
         return session.text('.inject-leaderboard-text', [leaderboard]);
@@ -304,21 +307,22 @@ export function applyLeaderboardCommands(ctx: Context, config: Config) {
           `;
 
         const page = await ctx.puppeteer.page();
-        await page.setContent(leaderboardHTML, { waitUntil: 'domcontentloaded' });
-        const leaderboardElement = await page.$('.container');
+        try {
+          await page.setContent(leaderboardHTML, { waitUntil: 'domcontentloaded' });
+          const leaderboardElement = await page.$('.container');
 
-        const boundingBox = await leaderboardElement.boundingBox();
-        await page.setViewport({
-          width: Math.ceil(boundingBox.width),
-          height: Math.ceil(boundingBox.height),
-        });
+          const boundingBox = await leaderboardElement.boundingBox();
+          await page.setViewport({
+            width: Math.ceil(boundingBox.width),
+            height: Math.ceil(boundingBox.height),
+          });
 
-        const imgBuf = await leaderboardElement.screenshot({ captureBeyondViewport: false });
-        const leaderboardImage = h.image(imgBuf, 'image/png');
-
-        await page.close();
-
-        return leaderboardImage;
+          const imgBuf = await leaderboardElement.screenshot({ captureBeyondViewport: false });
+          const leaderboardImage = h.image(imgBuf, 'image/png');
+          return leaderboardImage;
+        } finally {
+          await page.close();
+        }
       } else {
         const leaderboard = topRecords.map((record, index) => `${index + 1}. ${record.username}: ${record.length} cm`).join('\n');
         return session.text('.leaderboard-text', [leaderboard]);

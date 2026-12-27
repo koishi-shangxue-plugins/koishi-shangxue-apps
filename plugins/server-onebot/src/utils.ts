@@ -37,7 +37,7 @@ export function generateId(): string {
   return Math.random().toString(36).substring(2) + Date.now().toString(36)
 }
 
-export function createHeartbeatEvent(selfId: string, platform: string, interval: number): any {
+export function createHeartbeatEvent(selfId: string, platform: string, interval: number, online = false): any {
   return {
     post_type: 'meta_event',
     meta_event_type: 'heartbeat',
@@ -46,9 +46,9 @@ export function createHeartbeatEvent(selfId: string, platform: string, interval:
     status: {
       app_initialized: true,
       app_enabled: true,
-      app_good: true,
-      online: true,
-      good: true,
+      app_good: online,
+      online,
+      good: online,
     },
     interval,
   }

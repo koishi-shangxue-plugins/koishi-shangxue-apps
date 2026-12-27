@@ -1,4 +1,4 @@
-import { Context, h } from "koishi";
+import { Context, h, sleep } from "koishi";
 import { Config, PageInstance } from "../types";
 import { handleLoginAndNavigate } from "../utils";
 
@@ -91,7 +91,7 @@ export function registerSystemCommands(
           }
 
           // 等待配置的时间
-          await new Promise(resolve => setTimeout(resolve, config.resolvetimeout * 1000));
+          await sleep(config.resolvetimeout * 1000);
 
           // 点击【全部更新】按钮
           await page.evaluate(() => {

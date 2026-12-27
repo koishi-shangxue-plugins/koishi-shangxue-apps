@@ -1,4 +1,6 @@
 import type { Context } from 'koishi'
+import { expandNodes, readForward } from '../forward'
+import { requireNative } from '../native'
 import { requireBot } from '../../bot-finder'
 import { logInfo } from '../../index'
 import type { ActionHandler, OneBotHandlerConfig, OneBotMessage } from '../../types'
@@ -40,6 +42,9 @@ export function createMessageHandlers(ctx: Context, config?: OneBotHandlerConfig
     } else {
       segments = input
     }
+    if (segments?.some(item => item?.type === 'node')) {
+      segments = await expandNodes(ctx, mapper, route, loginId, segments)
+    }
     const elements = await oneBotMessageToElements(segments, ctx, {
       route, loginId, messageIdMapper: mapper, autoEscape: !parse,
     })
@@ -76,10 +81,18 @@ export function createMessageHandlers(ctx: Context, config?: OneBotHandlerConfig
     return { message_id }
   }
 
+  function sendForward(params: SendParams & { messages?: OneBotMessage[] }, message_type: 'group' | 'private') {
+    const message = params.messages ?? params.message
+    if (!Array.isArray(message) || !message.length || message.some(item => item?.type !== 'node' || !item.data)) {
+      throw new Error('Expected forward nodes')
+    }
+    return send({ ...params, message, message_type })
+  }
+
   function lookup(id: string | number) {
     const entry = mapper.getEntry(id)
     const meta = entry?.meta
-    if (!meta?.platform || !meta.selfId || meta.requestType) throw new Error('Unknown or expired message ID')
+    if (!meta?.platform || !meta.selfId || meta.requestType || meta.forwardResource) throw new Error('Unknown or expired message ID')
     const route = { ...meta, platform: meta.platform, selfId: meta.selfId }
     return { entry, meta, route, bot: requireBot(ctx, route) }
   }
@@ -88,8 +101,8 @@ export function createMessageHandlers(ctx: Context, config?: OneBotHandlerConfig
     send_msg: send,
     send_group_msg: params => send({ ...params, message_type: 'group' }),
     send_private_msg: params => send({ ...params, message_type: 'private' }),
-    send_group_forward_msg: params => send({ ...params, message: params.messages, message_type: 'group' }),
-    send_private_forward_msg: params => send({ ...params, message: params.messages, message_type: 'private' }),
+    send_group_forward_msg: params => sendForward(params, 'group'),
+    send_private_forward_msg: params => sendForward(params, 'private'),
 
     delete_msg: async ({ message_id }) => {
       const { entry, route, bot } = lookup(message_id)
@@ -135,7 +148,11 @@ export function createMessageHandlers(ctx: Context, config?: OneBotHandlerConfig
         ...(!route.isDirect && { group_id: await encodeChannelId(route.channelId, ctx, route) }),
       }
     },
-    mark_msg_as_read: async () => ({}),
-    get_forward_msg: async () => ({ messages: [] }),
+    mark_msg_as_read: async ({ message_id }) => {
+      const { entry, bot } = lookup(message_id)
+      await requireNative(bot, 'markMsgAsRead')(entry.platformId)
+      return {}
+    },
+    get_forward_msg: params => readForward(ctx, mapper, loginId, params.id ?? params.message_id),
   }
 }

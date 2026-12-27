@@ -6,15 +6,10 @@ import { createHash } from 'node:crypto'
 import { Config } from './config'
 import { ContactCacheItem, MessageRecord, PinnedState, SelfMessageRecord } from './types'
 import { PluginLogger } from './logger'
+import { History } from './history'
 
 function encodeKeyPart(value: string): string {
   return encodeURIComponent(value)
-}
-
-function normalizeTimestampMs(value: unknown): number {
-  const num = Number(value ?? 0)
-  if (!Number.isFinite(num) || num <= 0) return 0
-  return num > 1e12 ? num : num * 1000
 }
 
 function decodeKeyPart(value: string): string {
@@ -23,34 +18,6 @@ function decodeKeyPart(value: string): string {
   } catch {
     return value
   }
-}
-
-function messagePrefix(platform: string, selfId: string, channelId: string): string {
-  return `m:${encodeKeyPart(platform)}:${encodeKeyPart(selfId)}:${encodeKeyPart(channelId)}:`
-}
-
-function legacyMessagePrefix(platform: string, selfId: string, channelId: string): string {
-  return `m:${platform}:${selfId}:${channelId}:`
-}
-
-function messageKey(record: MessageRecord): string {
-  // 统一用毫秒排序，前端 beforeTime 也传毫秒，避免按秒存储时分页取到同一批消息
-  const time = String(
-    normalizeTimestampMs(record.timestampMs ?? record.timestamp ?? record.receivedAt),
-  ).padStart(16, '0')
-  return `${messagePrefix(record.platform, record.selfId, record.channelId || '')}${time}:${encodeKeyPart(record.id || 'unknown')}`
-}
-
-// 独立命名空间保存机器人自身消息，避免和收到的用户消息混用
-function selfMessagePrefix(platform: string, selfId: string, channelId: string): string {
-  return `sm:${encodeKeyPart(platform)}:${encodeKeyPart(selfId)}:${encodeKeyPart(channelId)}:`
-}
-
-function selfMessageKey(record: SelfMessageRecord): string {
-  const time = String(
-    normalizeTimestampMs(record.timestampMs ?? record.timestamp ?? record.sentAt),
-  ).padStart(16, '0')
-  return `${selfMessagePrefix(record.platform, record.selfId, record.channelId)}${time}:${encodeKeyPart(record.id || 'unknown')}`
 }
 
 function contactKey(platform: string, selfId: string, type: string): string {
@@ -84,7 +51,7 @@ function isUsableGroupContact(item: ContactCacheItem): boolean {
   return true
 }
 
-type KvWriteOperation =
+export type KvWriteOperation =
   | { type: 'put'; key: string; value: string }
   | { type: 'del'; key: string }
 
@@ -135,7 +102,7 @@ interface WNodeService {
   }): Promise<T>
 }
 
-interface KvStore {
+export interface KvStore {
   readonly path: string
   readonly driver: 'level'
   readonly isOpen: boolean
@@ -208,6 +175,8 @@ class LevelKV implements KvStore {
 interface SharedDatabase {
   path: string
   db: KvStore
+  opened: Promise<void>
+  history: History
   refs: number
   closing?: Promise<void>
 }
@@ -228,13 +197,20 @@ async function acquireSharedDatabase(filePath: string, Level: LevelConstructor):
       valueEncoding: 'utf8',
     })
     const db = new LevelKV(filePath, level)
-    await db.open()
     shared = {
       path: filePath,
       db,
+      opened: db.open(),
+      history: new History(db),
       refs: 0,
     }
     sharedDatabases.set(filePath, shared)
+  }
+  try {
+    await shared.opened
+  } catch (error) {
+    if (sharedDatabases.get(filePath) === shared) sharedDatabases.delete(filePath)
+    throw error
   }
   shared.refs += 1
   return shared
@@ -247,7 +223,7 @@ async function releaseSharedDatabase(shared: SharedDatabase): Promise<boolean> {
     await shared.closing
     return true
   }
-  const closing = Promise.resolve().then(() => {
+  const closing = shared.history.idle().then(() => {
     if (shared.db.isOpen) return shared.db.close()
   }).catch(() => undefined).finally(() => {
     if (sharedDatabases.get(shared.path) === shared) sharedDatabases.delete(shared.path)
@@ -277,6 +253,12 @@ export class ChatDatabase {
   async initialize() {
     const levelModule = await this.loadLevelModule()
     this.shared = await acquireSharedDatabase(this.dir, levelModule.Level)
+    try {
+      await this.cleanupExcess()
+    } catch (error) {
+      await this.releaseShared()
+      throw error
+    }
     this.logger.logInfo('LevelDB 已打开:', this.shared.db.driver, this.shared.path)
   }
 
@@ -308,30 +290,30 @@ export class ChatDatabase {
     return false
   }
 
+  private get history() {
+    if (!this.shared) throw new Error('Store is not initialized')
+    return this.shared.history
+  }
+
   async clearAll() {
-    // 先清空记录，再强制压缩，让旧页也能被回收
-    await this.db.clear()
-    await this.db.vacuum()
-    this.logger.logInfo('数据库缓存已全部清空并完成压缩')
+    const store = this.history
+    await store.run(() => store.clear())
+  }
+
+  async cleanupExcess() {
+    const store = this.history
+    const removed = await store.run(() => store.prepare(this.config.maxMessagesPerChannel))
+    if (removed) this.logger.logInfo('启动时已裁剪历史消息', removed)
   }
 
   async appendMessage(record: MessageRecord) {
-    await this.db.put(messageKey(record), JSON.stringify(record))
-    await this.trimChannel(record.platform, record.selfId, record.channelId || '')
+    const store = this.history
+    await store.run(() => store.append(record, false, this.config.maxMessagesPerChannel))
   }
 
   async upsertSelfMessage(record: SelfMessageRecord) {
-    if (record.messageId) {
-      await this.removeSelfMessageByMessageId(
-        record.platform,
-        record.selfId,
-        record.channelId,
-        record.messageId,
-        record.id,
-      )
-    }
-    await this.db.put(selfMessageKey(record), JSON.stringify(record))
-    await this.trimChannel(record.platform, record.selfId, record.channelId)
+    const store = this.history
+    await store.run(() => store.append(record, true, this.config.maxMessagesPerChannel))
   }
 
   async listSelfMessages(
@@ -340,18 +322,9 @@ export class ChatDatabase {
     channelId: string,
     limit = this.config.historyPageSize,
   ): Promise<SelfMessageRecord[]> {
-    const result: SelfMessageRecord[] = []
-    const prefix = selfMessagePrefix(platform, selfId, channelId)
-    for await (const [, value] of this.db.iterator({
-      gte: prefix,
-      lte: `${prefix}\uffff`,
-      reverse: true,
-      limit,
-    })) {
-      const parsed = this.parseSelfMessage(value)
-      if (parsed) result.push(parsed)
-    }
-    return result
+    const store = this.history
+    const values = await store.run(() => store.list(platform, selfId, channelId, Infinity, limit, true))
+    return values.map(value => this.parseSelfMessage(value)).filter((item): item is SelfMessageRecord => !!item)
   }
 
   async listSelfMessagesBefore(
@@ -361,45 +334,43 @@ export class ChatDatabase {
     beforeTime: number,
     limit = this.config.historyPageSize,
   ): Promise<SelfMessageRecord[]> {
-    const result: SelfMessageRecord[] = []
-    const prefix = selfMessagePrefix(platform, selfId, channelId)
-    const before = `${prefix}${String(beforeTime).padStart(16, '0')}`
-    for await (const [, value] of this.db.iterator({
-      gte: prefix,
-      lt: before,
-      reverse: true,
-      limit,
-    })) {
-      const parsed = this.parseSelfMessage(value)
-      if (parsed) result.push(parsed)
-    }
-    return result
+    const store = this.history
+    const values = await store.run(() => store.list(platform, selfId, channelId, beforeTime, limit, true))
+    return values.map(value => this.parseSelfMessage(value)).filter((item): item is SelfMessageRecord => !!item)
+  }
+
+  async listMessages(
+    platform: string,
+    selfId: string,
+    channelId: string,
+    limit = this.config.historyPageSize,
+  ): Promise<MessageRecord[]> {
+    const store = this.history
+    const values = await store.run(() => store.list(platform, selfId, channelId, Infinity, limit, false))
+    return values.map(value => JSON.parse(value) as MessageRecord)
+  }
+
+  async listMessagesBefore(
+    platform: string,
+    selfId: string,
+    channelId: string,
+    beforeTime: number,
+    limit = this.config.historyPageSize,
+  ): Promise<MessageRecord[]> {
+    const store = this.history
+    const values = await store.run(() => store.list(platform, selfId, channelId, beforeTime, limit, false))
+    return values.map(value => JSON.parse(value) as MessageRecord)
   }
 
   async updateSelfMessageByMessageId(
     platform: string,
     selfId: string,
-    _channelId: string,
+    channelId: string,
     messageId: string,
     patch: Partial<SelfMessageRecord>,
   ): Promise<boolean> {
-    const prefix = `sm:${encodeKeyPart(platform)}:${encodeKeyPart(selfId)}:`
-    for await (const [key, value] of this.db.iterator({
-      gte: prefix,
-      lte: `${prefix}\uffff`,
-    })) {
-      const parsed = this.parseSelfMessage(value)
-      if (!parsed || parsed.messageId !== messageId) continue
-      const next: SelfMessageRecord = {
-        ...parsed,
-        ...patch,
-        id: parsed.id,
-        sentAt: parsed.sentAt,
-      }
-      await this.db.put(key, JSON.stringify(next))
-      return true
-    }
-    return false
+    const store = this.history
+    return store.run(() => store.patch(platform, selfId, channelId, messageId, true, patch))
   }
 
   async updateMessageRevoked(
@@ -409,36 +380,8 @@ export class ChatDatabase {
     messageId: string,
     patch: { revoked: boolean; revokedAt: number },
   ): Promise<boolean> {
-    const operations: Array<{ type: 'put'; key: string; value: string }> = []
-    for (const prefix of [messagePrefix(platform, selfId, channelId), legacyMessagePrefix(platform, selfId, channelId)]) {
-      for await (const [key, value] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-      })) {
-        try {
-          const parsed = JSON.parse(value) as unknown
-          if (typeof parsed !== 'object' || parsed === null) continue
-          const record = parsed as Partial<MessageRecord>
-          const raw = typeof record.raw === 'object' && record.raw !== null
-            ? record.raw as Record<string, unknown>
-            : {}
-          const rawMessage = typeof raw.message === 'object' && raw.message !== null
-            ? raw.message as Record<string, unknown>
-            : {}
-          const id = String(record.id ?? rawMessage.id ?? '')
-          if (!id || id !== messageId) continue
-          operations.push({
-            type: 'put',
-            key,
-            value: JSON.stringify({ ...parsed, ...patch }),
-          })
-        } catch {
-          // 单条解析失败不影响其他消息
-        }
-      }
-    }
-    if (operations.length) await this.db.batch(operations)
-    return operations.length > 0
+    const store = this.history
+    return store.run(() => store.patch(platform, selfId, channelId, messageId, false, patch))
   }
 
   async findSelfForwardContent(
@@ -447,47 +390,13 @@ export class ChatDatabase {
     channelId: string,
     id: string,
   ): Promise<unknown[] | null> {
-    const prefixes = channelId
-      ? [selfMessagePrefix(platform, selfId, channelId)]
-      : [`sm:${encodeKeyPart(platform)}:${encodeKeyPart(selfId)}:`]
-    for (const prefix of prefixes) {
-      for await (const [, value] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-      })) {
-        const parsed = this.parseSelfMessage(value)
-        if (!parsed) continue
-        if (parsed.forwardId === id || parsed.messageId === id) {
-          if (Array.isArray(parsed.forwardContent) && parsed.forwardContent.length > 0) {
-            return parsed.forwardContent
-          }
-        }
-      }
-    }
-    return null
+    const store = this.history
+    return store.run(() => store.forward(platform, selfId, channelId, id))
   }
 
-  private async removeSelfMessageByMessageId(
-    platform: string,
-    selfId: string,
-    _channelId: string,
-    messageId: string,
-    exceptId: string,
-  ) {
-    const prefix = `sm:${encodeKeyPart(platform)}:${encodeKeyPart(selfId)}:`
-    const toDelete: string[] = []
-    for await (const [key, value] of this.db.iterator({
-      gte: prefix,
-      lte: `${prefix}\uffff`,
-    })) {
-      const parsed = this.parseSelfMessage(value)
-      if (parsed && parsed.messageId === messageId && parsed.id !== exceptId) {
-        toDelete.push(key)
-      }
-    }
-    if (toDelete.length) {
-      await this.db.batch(toDelete.map((key) => ({ type: 'del', key })))
-    }
+  async clearChannel(platform: string, selfId: string, channelId: string) {
+    const store = this.history
+    return store.run(() => store.clearChannel(platform, selfId, channelId))
   }
 
   private parseSelfMessage(value: string): SelfMessageRecord | null {
@@ -507,84 +416,6 @@ export class ChatDatabase {
       this.logger.warn('机器人消息解析失败:', value.slice(0, 120))
     }
     return null
-  }
-
-  async listMessages(
-    platform: string,
-    selfId: string,
-    channelId: string,
-    limit = this.config.historyPageSize,
-  ): Promise<MessageRecord[]> {
-    const result: MessageRecord[] = []
-    for (const prefix of [messagePrefix(platform, selfId, channelId), legacyMessagePrefix(platform, selfId, channelId)]) {
-      for await (const [, value] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-        reverse: true,
-        limit: limit - result.length,
-      })) {
-        try {
-          const parsed = JSON.parse(value) as unknown
-          if (typeof parsed === 'object' && parsed !== null) {
-            result.push(parsed as MessageRecord)
-          }
-        } catch {
-          this.logger.warn('历史消息解析失败:', value.slice(0, 120))
-        }
-      }
-      if (result.length >= limit) break
-    }
-    return result
-  }
-
-  async listMessagesBefore(
-    platform: string,
-    selfId: string,
-    channelId: string,
-    beforeTime: number,
-    limit = this.config.historyPageSize,
-  ): Promise<MessageRecord[]> {
-    const result: MessageRecord[] = []
-    for (const prefix of [messagePrefix(platform, selfId, channelId), legacyMessagePrefix(platform, selfId, channelId)]) {
-      const before = `${prefix}${String(beforeTime).padStart(16, '0')}`
-      for await (const [, value] of this.db.iterator({
-        gte: prefix,
-        lt: before,
-        reverse: true,
-        limit: limit - result.length,
-      })) {
-        try {
-          const parsed = JSON.parse(value) as unknown
-          if (typeof parsed === 'object' && parsed !== null) {
-            result.push(parsed as MessageRecord)
-          }
-        } catch {
-          this.logger.warn('历史消息解析失败:', value.slice(0, 120))
-        }
-      }
-      if (result.length >= limit) break
-    }
-    return result
-  }
-
-  async clearChannel(platform: string, selfId: string, channelId: string) {
-    const operations: Array<{ type: 'del'; key: string }> = []
-    for (const prefix of [messagePrefix(platform, selfId, channelId), legacyMessagePrefix(platform, selfId, channelId)]) {
-      for await (const [key] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-      })) {
-        operations.push({ type: 'del', key })
-      }
-    }
-    const selfPrefix = selfMessagePrefix(platform, selfId, channelId)
-    for await (const [key] of this.db.iterator({
-      gte: selfPrefix,
-      lte: `${selfPrefix}\uffff`,
-    })) {
-      operations.push({ type: 'del', key })
-    }
-    if (operations.length) await this.db.batch(operations)
   }
 
   async getPinned(): Promise<PinnedState> {
@@ -666,8 +497,8 @@ export class ChatDatabase {
     return result
   }
 
-  async removeMediaByPath(filePath: string) {
-    const normalized = path.normalize(filePath)
+  async removeMediaByPaths(paths: string[]) {
+    const normalized = new Set(paths.map(file => path.normalize(file)))
     const toDelete: string[] = []
     for await (const [key, value] of this.db.iterator({
       gte: 'media:',
@@ -683,7 +514,7 @@ export class ChatDatabase {
       } catch {
         // 旧格式直接存路径
       }
-      if (path.normalize(stored) === normalized) toDelete.push(key)
+      if (normalized.has(path.normalize(stored))) toDelete.push(key)
     }
     if (toDelete.length) {
       await this.db.batch(toDelete.map((key) => ({ type: 'del', key })))
@@ -863,89 +694,4 @@ export class ChatDatabase {
     return result
   }
 
-  // 收到消息或机器人发送消息后统一裁剪，m 和 sm 合起来按时间保留上限
-  private async trimChannel(platform: string, selfId: string, channelId: string) {
-    const rows: Array<{ key: string; time: number }> = []
-    const prefixes = [
-      messagePrefix(platform, selfId, channelId),
-      legacyMessagePrefix(platform, selfId, channelId),
-      selfMessagePrefix(platform, selfId, channelId),
-    ]
-    for (const prefix of prefixes) {
-      for await (const [key, value] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-      })) {
-        rows.push({ key, time: this.extractRecordTime(value) })
-      }
-    }
-    await this.trimRows(rows)
-  }
-
-  // 启动时清理历史遗留的超量消息，避免配置项只在写入时才生效
-  async cleanupExcess() {
-    const groups = new Map<string, {
-      platform: string
-      selfId: string
-      channelId: string
-      rows: Array<{ key: string; time: number }>
-    }>()
-    const collect = async (prefix: string) => {
-      for await (const [key, value] of this.db.iterator({
-        gte: prefix,
-        lte: `${prefix}\uffff`,
-      })) {
-        let parsed: Record<string, unknown>
-        try {
-          parsed = JSON.parse(value) as Record<string, unknown>
-        } catch {
-          continue
-        }
-        const platform = typeof parsed.platform === 'string' ? parsed.platform : ''
-        const selfId = typeof parsed.selfId === 'string' ? parsed.selfId : ''
-        const channelId = typeof parsed.channelId === 'string' ? parsed.channelId : ''
-        if (!platform || !selfId) continue
-        const groupKey = JSON.stringify([platform, selfId, channelId])
-        let group = groups.get(groupKey)
-        if (!group) {
-          group = { platform, selfId, channelId, rows: [] }
-          groups.set(groupKey, group)
-        }
-        group.rows.push({ key, time: this.extractRecordTime(value) })
-      }
-    }
-    await collect('m:')
-    await collect('sm:')
-
-    let removed = 0
-    for (const group of groups.values()) {
-      const excess = group.rows.length - this.config.maxMessagesPerChannel
-      if (excess <= 0) continue
-      group.rows.sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : 1))
-      const keys = group.rows.slice(0, excess).map((item) => item.key)
-      await this.db.batch(keys.map((key) => ({ type: 'del', key })))
-      removed += keys.length
-    }
-    if (removed) {
-      this.logger.logInfo(`启动时已裁剪 ${removed} 条超出上限的历史消息`)
-    }
-  }
-
-  private async trimRows(rows: Array<{ key: string; time: number }>) {
-    const excess = rows.length - this.config.maxMessagesPerChannel
-    if (excess <= 0) return
-    rows.sort((a, b) => a.time - b.time || (a.key < b.key ? -1 : 1))
-    const keys = rows.slice(0, excess).map((item) => item.key)
-    await this.db.batch(keys.map((key) => ({ type: 'del', key })))
-    this.logger.logInfo(`频道历史已裁剪 ${keys.length} 条`)
-  }
-
-  private extractRecordTime(value: string): number {
-    try {
-      const parsed = JSON.parse(value) as Record<string, unknown>
-      return normalizeTimestampMs(parsed.timestampMs ?? parsed.timestamp ?? parsed.sentAt ?? parsed.receivedAt)
-    } catch {
-      return 0
-    }
-  }
 }

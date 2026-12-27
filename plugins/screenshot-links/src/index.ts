@@ -209,9 +209,8 @@ export async function apply(ctx: Context, config: PluginConfig) {
 
       let loaded = false;
       const page = await ctx.puppeteer.page();
-      page.on('load', () => loaded = true);
-
       try {
+        page.on('load', () => loaded = true);
         // 设置页面初始视口
         await page.setViewport({
           width: initialWidth,
@@ -251,7 +250,6 @@ export async function apply(ctx: Context, config: PluginConfig) {
         if (selector) {
           const element = await page.$(selector);
           if (!element) {
-            await page.close();
             return '找不到满足该选择器的元素。';
           }
 
@@ -263,8 +261,10 @@ export async function apply(ctx: Context, config: PluginConfig) {
         } else {
           // 获取页面尺寸
           const bodyHandle = await page.$('body');
-          const { width, height } = await bodyHandle.boundingBox();
-          await bodyHandle.dispose();
+          if (!bodyHandle) return '页面内容为空。';
+          const box = await bodyHandle.boundingBox().finally(() => bodyHandle.dispose());
+          if (!box) return '页面内容不可见。';
+          const { width, height } = box;
 
           // 计算适合的视口尺寸
           const viewportWidth = Math.min(initialWidth, Math.ceil(width));
@@ -292,12 +292,12 @@ export async function apply(ctx: Context, config: PluginConfig) {
           });
         }
 
-        await page.close();
         return h.image(imageBuffer, 'image/jpeg');
       } catch (error) {
-        await page.close();
         logger.error(error);
         return '无法打开页面，请检查网址是否正确。';
+      } finally {
+        await page.close();
       }
     }
 

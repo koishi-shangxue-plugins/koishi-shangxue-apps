@@ -10,6 +10,8 @@ export const DEFAULT_MESSAGE_ID_CACHE_SIZE = 50000
 const CANONICAL_POSITIVE_INT32_RE = /^[1-9]\d{0,9}$/
 
 export interface MessageIdMetadata {
+  // 合并转发资源与普通消息可能使用相同的数字 ID。
+  forwardResource?: string
   requestType?: 'group' | 'friend'
   channelId?: string
   guildId?: string
@@ -209,7 +211,7 @@ export class MessageIdMapper {
   }
 
   private key(id: string, meta: MessageIdMetadata = {}) {
-    return conversationKey(meta, JSON.stringify([meta.requestType, id]))
+    return conversationKey(meta, JSON.stringify([meta.requestType, meta.forwardResource, id]))
   }
 
   hasPlatform(platformId: string, meta?: MessageIdMetadata): boolean {

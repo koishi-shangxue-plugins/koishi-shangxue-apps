@@ -28,8 +28,8 @@ type CachedResponse = {
 
 export class WebSocketClient {
   private socket: WebSocket | null = null
-  private reconnectTimer: NodeJS.Timeout | null = null
-  private cleanupTimer?: NodeJS.Timeout
+  private reconnectTimer: (() => void) | null = null
+  private cleanupTimer?: () => void
   private isConnecting = false
   private isStopped = false
   private reconnectAttempts = 0
@@ -39,11 +39,10 @@ export class WebSocketClient {
     private ctx: Context,
     private dispatcher: OneBotActionDispatcher,
     private config: ClientConfig,
-  ) {
-    this.cleanupTimer = setInterval(() => this.cleanupRecentRequests(), 10000)
-  }
+  ) {}
 
   start() {
+    this.cleanupTimer ??= this.ctx.setInterval(() => this.cleanupRecentRequests(), 10000)
     this.isStopped = false
     this.reconnectAttempts = 0
     void this.connect()
@@ -54,23 +53,26 @@ export class WebSocketClient {
     this.isStopped = true
 
     if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer()
       this.reconnectTimer = null
     }
     if (this.cleanupTimer) {
-      clearInterval(this.cleanupTimer)
+      this.cleanupTimer()
       this.cleanupTimer = undefined
     }
+    this.recentRequests.clear()
     if (this.socket) {
       this.socket.removeAllListeners()
-      this.socket.close(1000, 'Server shutting down')
+      // 握手中断也会异步触发 error，避免卸载后产生未处理异常。
+      this.socket.on('error', () => {})
+      this.socket.terminate()
       this.socket = null
     }
     this.isConnecting = false
   }
 
   private async connect() {
-    if (this.isStopped || this.isConnecting || this.socket?.readyState === WebSocket.OPEN) return
+    if (this.isStopped || this.isConnecting || this.socket) return
 
     this.isConnecting = true
     logInfo('Connecting to reverse WebSocket: %s', this.getDisplayName())
@@ -102,6 +104,7 @@ export class WebSocketClient {
       this.socket.on('close', (code, reason) => {
         this.isConnecting = false
         this.socket = null
+        this.recentRequests.clear()
         loggerInfo(
           'Reverse WebSocket disconnected from: %s (code: %d, reason: %s)',
           this.getDisplayName(), code, reason?.toString() || 'none',
@@ -129,7 +132,7 @@ export class WebSocketClient {
     }
 
     this.reconnectAttempts++
-    this.reconnectTimer = setTimeout(() => {
+    this.reconnectTimer = this.ctx.setTimeout(() => {
       this.reconnectTimer = null
       void this.connect()
     }, this.config.reconnectInterval)
@@ -140,6 +143,8 @@ export class WebSocketClient {
   }
 
   private async handleMessage(data: string) {
+    const socket = this.socket
+    if (this.isStopped || !socket) return
     let request: OneBotActionRequest
     try {
       request = JSON.parse(data)
@@ -148,7 +153,7 @@ export class WebSocketClient {
       return
     }
 
-    if (request && typeof request === 'object' && !request.action && (request as any).post_type) {
+    if (request && typeof request === 'object' && !request.action && 'post_type' in request && request.post_type) {
       logInfo('Received OneBot event from %s', this.getDisplayName())
       return
     }
@@ -173,7 +178,8 @@ export class WebSocketClient {
     loggerInfo('[onebot:reverse-request] Action: %s, Echo: %s', request.action, request.echo || 'none')
 
     const requestKey = this.getRequestKey(request)
-    const cached = this.recentRequests.get(requestKey)
+    const cacheable = request?.echo != null && request.action?.startsWith('send_')
+    const cached = cacheable && this.recentRequests.get(requestKey)
     if (cached && Date.now() - cached.timestamp < 5000) {
       logInfo('[onebot:reverse-response-cache] Action: %s, Echo: %s', request.action, request.echo || 'none')
       this.send(cached.response)
@@ -193,7 +199,8 @@ export class WebSocketClient {
     }
     const startedAt = Date.now()
     const response = await this.dispatch(request, context)
-    this.recentRequests.set(requestKey, { timestamp: Date.now(), response })
+    if (this.isStopped || this.socket !== socket) return
+    if (cacheable && response.status === 'ok') this.recentRequests.set(requestKey, { timestamp: Date.now(), response })
     const sent = this.send(response)
     logInfo(
       '[onebot:reverse-response] Action: %s, Status: %s, Retcode: %d, Duration: %dms, Echo: %s, Sent: %s',
@@ -257,9 +264,9 @@ export class WebSocketClient {
 
   resetReconnectState() {
     this.reconnectAttempts = 0
-    this.isStopped = false
+    if (this.isStopped) return
     if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer)
+      this.reconnectTimer()
       this.reconnectTimer = null
     }
     void this.connect()

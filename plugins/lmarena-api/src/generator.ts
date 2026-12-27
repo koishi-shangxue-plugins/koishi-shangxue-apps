@@ -2,7 +2,7 @@ import { Context, h, Session } from "koishi"
 import type { Config } from "./config"
 import type { AppLogger } from "./logger"
 import { API_URL_HTML_ERROR, callImageApi } from "./api"
-import { getUserCurrency, updateUserCurrency } from "./currency"
+import type { Generation } from "./currency"
 import { getAgnesConfig } from "./agnes"
 import { resolveApiModeForInput } from "./mode"
 import { resolveApiParamsForMode } from "./params"
@@ -10,52 +10,20 @@ import { extractRatioFromPrompt, extractSizeFromPrompt, getImageSize, isAutoSize
 import { downloadFileWithTimeout } from "./http"
 import { prepareImageForApi } from "./media"
 
-// 货币功能开启时先检查余额，余额不足时直接返回 false
-export async function checkCurrency(
-  ctx: Context,
-  session: Session,
-  config: Config,
-  log: AppLogger,
-): Promise<boolean> {
-  if (!config.monetaryCommands || !ctx.monetary) return true
-
-  const quote = h.quote(session.messageId)
-  try {
-    const userId = session.userId ?? ""
-    const currentBalance = await getUserCurrency(ctx, userId, config.currency, log)
-    const requiredAmount = Math.abs(config.monetaryCost)
-
-    if (currentBalance < requiredAmount) {
-      await session.send([
-        quote,
-        h.text(session.text(`commands.${config.basename}.messages.insufficientCurrency`, [
-          currentBalance,
-          config.currency,
-          requiredAmount,
-        ])),
-      ])
-      return false
-    }
-
-    return true
-  } catch (error) {
-    log.error(`检查用户 ${session.userId ?? ""} 货币余额时出错:`, error)
-    await session.send([quote, h.text("检查货币余额时出错，请稍后重试。")])
-    return false
-  }
-}
-
 // 统一处理图片下载、API 调用、货币扣除与结果发送
 export async function generateImage(
   ctx: Context,
   session: Session,
+  job: Generation,
   images: string[],
   prompt: string,
   config: Config,
   log: AppLogger,
   imagesNumber?: number,
 ): Promise<boolean> {
+  if (job.signal.aborted) return false
   const quote = h.quote(session.messageId)
+  let processingMessageId: string | undefined
 
   try {
     const effectiveImagesNumber = imagesNumber ?? 1
@@ -73,7 +41,6 @@ export async function generateImage(
       }
     }
 
-    let processingMessageId: string | undefined
     if (!config.disableWaitingTips) {
       const [messageId] = await session.send([
         quote,
@@ -86,7 +53,7 @@ export async function generateImage(
       ? await Promise.all(
         images.map(async src => {
           try {
-            const file = await downloadFileWithTimeout(ctx, src, config.apiTimeout * 1000)
+            const file = await downloadFileWithTimeout(ctx, src, config.apiTimeout * 1000, job.signal)
             return await prepareImageForApi(ctx, file, config, log)
           } catch (error) {
             log.error(`下载或处理图片失败: ${src}`, error)
@@ -96,21 +63,19 @@ export async function generateImage(
       ).then(results => results.filter((file): file is NonNullable<typeof file> => file !== null))
       : []
 
+    if (job.signal.aborted) return false
     if (files.length === 0 && images.length > 0) {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.invalidimage`)))
-      await deleteProcessingMessage(session, processingMessageId, log)
       return false
     }
 
     if (files.length === 0 && mode === "edits") {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.editsNeedImage`)))
-      await deleteProcessingMessage(session, processingMessageId, log)
       return false
     }
 
     if (files.length > 0 && mode === "generations" && !config.agnesMode) {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.generationsNoImage`)))
-      await deleteProcessingMessage(session, processingMessageId, log)
       return false
     }
 
@@ -149,41 +114,22 @@ export async function generateImage(
       apiParams,
       imagesNumber: effectiveImagesNumber,
       agnesMode: config.agnesMode,
+      signal: job.signal,
       timeoutMs: config.apiTimeout * 1000,
       log,
     })
 
-    if (!result) {
+    if (job.signal.aborted) return false
+    if (!result || (Array.isArray(result) && result.length === 0)) {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.failed`)))
-      await deleteProcessingMessage(session, processingMessageId, log)
       return false
     }
 
-    if (config.monetaryCommands && ctx.monetary) {
-      try {
-        const userId = session.userId ?? ""
-        await updateUserCurrency(ctx, userId, config.monetaryCost, config.currency, log)
-        const newBalance = await getUserCurrency(ctx, userId, config.currency, log)
-        await session.send(h.text(session.text(`commands.${config.basename}.messages.currencyDeducted`, [
-          Math.abs(config.monetaryCost),
-          config.currency,
-          newBalance,
-        ])))
-      } catch (error) {
-        log.error(`扣除用户 ${session.userId ?? ""} 货币时出错:`, error)
-        await session.send(h.text("货币扣除失败，但图片已生成。"))
-      }
-    }
-
-    await deleteProcessingMessage(session, processingMessageId, log)
-
-    if (Array.isArray(result)) {
-      await session.send(result.map(url => h.image(url)))
-    } else {
-      await session.send(h.image(result))
-    }
-    return true
+    return await job.deliver(() => session.send(
+      Array.isArray(result) ? result.map(url => h.image(url)) : h.image(result),
+    ))
   } catch (error) {
+    if (job.signal.aborted) return false
     log.error("处理图片时发生错误:", error)
     const errorText = error instanceof Error ? error.message : String(error)
     if (error instanceof Error && error.name === "AbortError") {
@@ -196,6 +142,8 @@ export async function generateImage(
       await session.send(h.text(session.text(`commands.${config.basename}.messages.error`, [errorText])))
     }
     return false
+  } finally {
+    await deleteProcessingMessage(session, processingMessageId, log)
   }
 }
 

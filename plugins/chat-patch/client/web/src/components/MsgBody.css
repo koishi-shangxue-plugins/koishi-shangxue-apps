@@ -1,0 +1,161 @@
+.message.revoke {
+        display: flex;
+        opacity: 1;
+        border: 2px solid var(--color-red);
+        border-radius: 7px;
+        background: rgba(255, 80, 80, 0.08);
+    }
+    .revoked-tag {
+        color: var(--color-red);
+        font-size: 0.75rem;
+        margin-left: 6px;
+    }
+    .dev-local-tag {
+        display: inline-block;
+        padding: 1px 7px !important;
+        background: var(--color-card) !important;
+        color: var(--color-font-2) !important;
+    }
+    .emoji-like {
+        flex-direction: row;
+        display: flex;
+        width: 100%;
+    }
+    .emoji-like-body {
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        max-width: 30%;
+        margin-left: 50px;
+        margin-top: 10px;
+    }
+    .emoji-like-body div {
+        background: var(--color-card-1);
+        border-radius: 7px;
+        margin-right: 5px;
+        padding: 5px 15px;
+        margin-bottom: 5px;
+    }
+    .emoji-like-body img {
+        width: 15px;
+        height: 15px;
+    }
+    .emoji-like-body span {
+        color: var(--color-font-2);
+        margin-left: 10px;
+        font-size: 0.8rem;
+    }
+    .emoji-like-body .emoji {
+        width: 20px;
+        height: 20px;
+        font-size: 1rem;
+        margin: 0;
+    }
+    .emoji-like-body div.me-send{
+        background-color: var(--color-main);
+    }
+    .emoji-like-body div.me-send:hover {
+        background: var(--color-font);
+    }
+    .emoji-like-body > div.me-send span {
+        color: var(--color-font-r);
+    }
+
+    @media (min-width: 992px) {
+        .emoji-like.me {
+            flex-direction: row-reverse;
+        }
+        .emoji-like.me > div.emoji-like-body {
+            flex-direction: row-reverse;
+            margin-right: -5px;
+        }
+    }
+
+    .link-view-bilibili {
+        flex-direction: column;
+        cursor: pointer;
+        width: 100%;
+    }
+    .link-view-bilibili > div.user {
+        display: flex;
+        align-items: center;
+        margin-bottom: 10px;
+    }
+    .link-view-bilibili > div.user > img {
+        width: 20px;
+        border-radius: 100%;
+        border: 2px solid transparent;
+        outline: 2px solid var(--color-card);
+    }
+    .link-view-bilibili > div.user > span {
+        flex: 1;
+        margin-left: 10px;
+        margin-right: 40px;
+    }
+    .link-view-bilibili > div.user > a {
+        color: var(--color-font-2);
+        font-size: 0.8rem;
+    }
+    .link-view-bilibili > img {
+        margin-bottom: 10px;
+        max-width: 100% !important;
+        max-height: 30vh !important;
+        width: fit-content;
+        object-fit: contain;
+    }
+    .link-view-bilibili > a {
+        color: var(--color-font-2) !important;
+        font-size: 0.8rem;
+        max-height: 4rem;
+        overflow-y: scroll;
+    }
+    .link-view-bilibili > a::-webkit-scrollbar {
+        background: transparent;
+    }
+    .link-view-bilibili > div.data {
+        display: flex;
+        flex-direction: row;
+        align-items: center;
+        font-size: 0.8rem;
+        margin-top: 10px;
+        justify-content: space-around;
+        opacity: 0.7;
+    }
+
+    .link-view-music163 {
+        width: calc(100% + 60px);
+        margin-right: -60px;
+        display: flex;
+    }
+    .link-view-music163 div {
+        display: flex;
+        flex-direction: column;
+        flex: 1;
+    }
+    .link-view-music163 img {
+        width: 60px;
+        height: 60px;
+        border-radius: 7px;
+        margin-left: 20px;
+    }
+    .link-view-music163 a {
+        text-wrap: nowrap;
+        font-weight: bold;
+        margin: 0;
+    }
+    .link-view-music163 span {
+        text-wrap: nowrap;
+        font-size: 0.8rem;
+        opacity: 0.7;
+    }
+    .link-view-music163 svg {
+        --size: 20px;
+        color: #545454;
+        width: var(--size);
+        height: var(--size);
+        padding: calc(calc(60px - var(--size)) / 2);
+        transform: translateX(-100%);
+    }
+    .link-view-music163 svg.light {
+        color: #e5e5e5;
+    }

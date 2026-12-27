@@ -11,6 +11,7 @@ import {
   RegisterActionOptions,
 } from '../types'
 import { logInfo, loggerError } from '../index'
+import { supportsAction } from './native'
 import { createActionHandlers } from './handlers'
 import { Context } from 'koishi'
 
@@ -31,6 +32,7 @@ export class ActionRouter implements OneBotActionDispatcher {
   }
 
   private setupHandlers() {
+    this.registerAction('get_supported_actions', async () => this.getActions(), { source: 'server-onebot' })
     const handlers = createActionHandlers(this.ctx, this.config)
     for (const [action, handler] of Object.entries(handlers)) {
       this.registerAction(action, handler, { source: 'server-onebot' })
@@ -174,8 +176,12 @@ export class ActionRouter implements OneBotActionDispatcher {
 
   use(action: string | '*', middleware: ActionMiddleware) {
     return this.useAction(action, middleware)
-  } getActions() {
-    return Array.from(this.handlers.keys()).sort()
+  }
+
+  getActions() {
+    return Array.from(this.handlers.keys()).filter(action =>
+      this.handlers.get(action)?.source !== 'server-onebot' || supportsAction(this.ctx.bots, action)
+    ).sort()
   }
 
   private toErrorResponse(error: any, echo?: string): OneBotActionResponse {

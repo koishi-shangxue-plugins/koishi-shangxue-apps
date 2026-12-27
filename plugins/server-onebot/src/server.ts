@@ -18,7 +18,7 @@ import {
 import { logInfo, loggerError } from './index'
 import { WebSocketServer } from './network/websocket-server'
 import { WebSocketClient } from './network/websocket-client'
-import { Context, Service, Session } from 'koishi'
+import { Bot, Context, Service, Session, Universal } from 'koishi'
 import { Config } from './index'
 import { ActionRouter } from './action'
 import { handleIdQuery } from './overflow/id-query'
@@ -28,7 +28,7 @@ import { randomInt } from 'node:crypto'
 export class OneBotService extends Service implements OneBotActionDispatcher {
   private wsServer?: WebSocketServer
   private wsClients: WebSocketClient[] = []
-  private heartbeatTimer?: NodeJS.Timeout
+  private heartbeatTimer?: () => void
   private isStarted = false
   private isDisposed = false
   private router: ActionRouter
@@ -118,7 +118,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
     this.isDisposed = true
 
     if (this.heartbeatTimer) {
-      clearInterval(this.heartbeatTimer)
+      this.heartbeatTimer()
       this.heartbeatTimer = undefined
     }
     if (this.wsServer) {
@@ -127,6 +127,9 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
     }
     for (const wsClient of this.wsClients) wsClient.stop()
     this.wsClients = []
+    this.state.entityCache.clear()
+    this.state.passiveReplyCache.clear()
+    this.state.messageIdMapper.clear()
     this.isStarted = false
   }
 
@@ -160,6 +163,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   private setupEventListeners() {
     this.ctx.middleware(async (session, next) => {
+      if (this.isDisposed) return next()
       if (this.serverConfig.idQueries === true) {
         const reply = await handleIdQuery(session, this.ctx, this.state.entityCache)
         if (reply) return reply
@@ -195,6 +199,7 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
   }
 
   private async handleSessionEvent(session: Session) {
+    if (this.isDisposed) return
     try {
       const event = await this.convertSession(session)
       if (!event) {
@@ -210,7 +215,8 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
     }
   }
 
-  private handleBotStatusChange(bot: any) {
+  private handleBotStatusChange(bot: Bot) {
+    if (bot.status !== Universal.Status.ONLINE) return
     this.broadcastEvent(createLifecycleEvent(this.serverConfig.selfId, bot.platform, 'connect'))
   }
 
@@ -234,9 +240,10 @@ export class OneBotService extends Service implements OneBotActionDispatcher {
 
   private startHeartbeat() {
     const interval = this.serverConfig.heartbeat?.interval || 5000
-    this.heartbeatTimer = setInterval(() => {
+    this.heartbeatTimer = this.ctx.setInterval(() => {
       if (!this.isDisposed) {
-        this.broadcastEvent(createHeartbeatEvent(this.serverConfig.selfId, 'koishi', interval))
+        const online = this.ctx.bots.some(bot => bot.status === Universal.Status.ONLINE)
+        this.broadcastEvent(createHeartbeatEvent(this.serverConfig.selfId, 'koishi', interval, online))
       }
     }, interval)
   }

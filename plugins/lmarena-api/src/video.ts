@@ -3,8 +3,8 @@ import type { Context, Session } from "koishi"
 import { getAgnesVideoConfig, type AgnesVideoModel } from "./agnes"
 import type { ImageFile } from "./api"
 import type { Config } from "./config"
-import { getUserCurrency, updateUserCurrency } from "./currency"
-import { downloadFileWithTimeout, fetchWithTimeout } from "./http"
+import type { Generation } from "./currency"
+import { downloadFileWithTimeout, fetchWithTimeout, wait } from "./http"
 import type { AppLogger } from "./logger"
 import { prepareImageForApi } from "./media"
 
@@ -65,12 +65,14 @@ class VideoRequestError extends Error {
 export async function generateVideo(
   ctx: Context,
   session: Session,
+  job: Generation,
   images: string[],
   prompt: string,
   config: Config,
   log: AppLogger,
   videoSeconds?: string | number,
 ): Promise<boolean> {
+  if (job.signal.aborted) return false
   const quote = h.quote(session.messageId)
   let processingMessageId: string | undefined
 
@@ -88,7 +90,7 @@ export async function generateVideo(
       config.agnesRegion,
       config.agnesVideoModel,
     )
-    const resolvedImages = await prepareVideoImages(ctx, images, config, log)
+    const resolvedImages = await prepareVideoImages(ctx, images, config, log, job.signal)
     const seconds = resolveVideoSeconds(videoSeconds)
     const requestBody = buildVideoRequestBody(
       config.agnesVideoModel,
@@ -110,7 +112,7 @@ export async function generateVideo(
       method: "POST",
       headers: authHeaders(agnes.apiKey),
       body: JSON.stringify(requestBody),
-    }, config.apiTimeout * 1000)
+    }, job.signal, config.apiTimeout * 1000)
 
     const videoId = created.video_id || created.id || created.task_id
     if (!videoId) throw new VideoCommandError("videoTaskIdMissing")
@@ -123,6 +125,7 @@ export async function generateVideo(
       config,
       log,
       Boolean(created.video_id),
+      job.signal,
     )
     if (result.status === "failed") {
       throw new Error(taskErrorMessage(result))
@@ -134,14 +137,10 @@ export async function generateVideo(
     await deleteProcessingMessage(session, processingMessageId, log)
     processingMessageId = undefined
 
-    if (config.monetaryCommands && ctx.monetary) {
-      await deductCurrency(ctx, session, config, log)
-    }
-
-    await sendVideoResult(session, videoUrl, log)
-    return true
+    return await job.deliver(() => sendVideoResult(session, videoUrl, log, job.signal))
   } catch (error) {
     await deleteProcessingMessage(session, processingMessageId, log)
+    if (job.signal.aborted) return false
 
     if (error instanceof VideoCommandError) {
       await sendVideoText(session, quote, error.code)
@@ -164,6 +163,7 @@ async function prepareVideoImages(
   sources: string[],
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
 ): Promise<string[]> {
   const maxReferenceImages = config.agnesVideoModel === "agnes-video-2.5-flash"
     ? MAX_FLASH_REFERENCE_IMAGES
@@ -174,7 +174,7 @@ async function prepareVideoImages(
 
   const result: string[] = []
   for (const source of sources) {
-    const resolved = await resolveImageForVideo(ctx, source, config, log)
+    const resolved = await resolveImageForVideo(ctx, source, config, log, signal)
     if (!resolved) throw new VideoCommandError("invalidimage")
     result.push(resolved)
   }
@@ -186,16 +186,17 @@ async function resolveImageForVideo(
   source: string,
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
 ): Promise<string | null> {
   try {
-    const file = await downloadFileWithTimeout(ctx, source, config.apiTimeout * 1000)
+    const file = await downloadFileWithTimeout(ctx, source, config.apiTimeout * 1000, signal)
     const prepared = await prepareImageForApi(ctx, file, config, log)
     const dataUri = toDataUri(prepared)
     const assets = getAssets(ctx)
 
     if (assets) {
       try {
-        const transformed = await withAssetsTimeout(ctx, assets.transform(h.image(dataUri).toString()))
+        const transformed = await withAssetsTimeout(ctx, assets.transform(h.image(dataUri).toString()), signal)
         const uploaded = extractHttpUrl(transformed)
         if (uploaded) return uploaded
       } catch (error) {
@@ -265,21 +266,25 @@ async function pollVideoTask(
   config: Config,
   log: AppLogger,
   useVideoIdQuery: boolean,
+  signal: AbortSignal,
 ): Promise<VideoTaskResponse> {
   let nextDelayMs = VIDEO_POLL_INTERVAL_MS
   let rateLimitBackoffMs = 0
   let lastLogKey = ""
 
-  while (true) {
+  // 单次查询沿用 apiTimeout，避免异常任务无限轮询并长期占用用户。
+  const deadline = Date.now() + 30 * 60_000
+  while (Date.now() < deadline) {
+    signal.throwIfAborted()
     try {
       const query = buildPollUrl(agnes, videoId, model, useVideoIdQuery)
       const data = await requestJson(ctx, query, {
         method: "GET",
         headers: authHeaders(agnes.apiKey),
-      }, config.apiTimeout * 1000)
+      }, signal, Math.min(config.apiTimeout * 1000, deadline - Date.now()))
       const status = (data.status || "").toLowerCase()
 
-      if (status === "failed") return data
+      if (["failed", "cancelled", "canceled", "expired"].includes(status)) return { ...data, status: "failed" }
       if (isVideoResultReady(data)) return data
       const logKey = `${status}|${data.progress ?? ""}`
       if (log.enabled && logKey !== lastLogKey) {
@@ -290,6 +295,7 @@ async function pollVideoTask(
       rateLimitBackoffMs = 0
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
+      signal.throwIfAborted()
       if (/(^|\D)404(\D|$)/.test(message) || /not found/i.test(message)) throw error
 
       const isRateLimited = error instanceof VideoRequestError
@@ -320,8 +326,9 @@ async function pollVideoTask(
       }
     }
 
-    await delay(ctx, nextDelayMs)
+    await wait(ctx, Math.min(nextDelayMs, Math.max(0, deadline - Date.now())), signal)
   }
+  throw new VideoCommandError("apiTimeout")
 }
 
 function isVideoResultReady(data: VideoTaskResponse): boolean {
@@ -357,17 +364,19 @@ async function requestJson(
   ctx: Context,
   url: string,
   init: RequestInit,
+  signal: AbortSignal,
   timeoutMs: number,
 ): Promise<VideoTaskResponse> {
-  const response = await fetchWithTimeout(ctx, url, init, timeoutMs)
-  if (!response.ok) {
-    throw new VideoRequestError(
-      await parseErrorMessage(response),
-      response.status,
-      parseRetryAfter(response.headers.get("retry-after")),
-    )
-  }
-  return await response.json() as VideoTaskResponse
+  return fetchWithTimeout(ctx, url, init, timeoutMs, signal, async response => {
+    if (!response.ok) {
+      throw new VideoRequestError(
+        await parseErrorMessage(response),
+        response.status,
+        parseRetryAfter(response.headers.get("retry-after")),
+      )
+    }
+    return await response.json() as VideoTaskResponse
+  })
 }
 
 function parseRetryAfter(value: string | null): number | undefined {
@@ -427,26 +436,26 @@ function getAssets(ctx: Context): AssetsLike | undefined {
 }
 
 function extractHttpUrl(content: string): string | null {
-  for (const element of h.parse(content) as any[]) {
+  for (const element of h.parse(content)) {
     const value = findUrlInElement(element)
     if (value && /^https?:\/\//i.test(value)) return value
   }
   return null
 }
 
-async function withAssetsTimeout<T>(
-  ctx: Context,
-  promise: Promise<T>,
-): Promise<T> {
-  let timer: (() => void) | undefined
-  const timeout = new Promise<never>((_, reject) => {
-    timer = ctx.setTimeout(() => reject(new Error("图片转存超时")), ASSETS_TRANSFORM_TIMEOUT_MS)
-  })
-
+async function withAssetsTimeout<T>(ctx: Context, promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  const timer = new AbortController()
+  const cancel = () => timer.abort()
+  signal.throwIfAborted()
+  signal.addEventListener("abort", cancel, { once: true })
   try {
+    const timeout = wait(ctx, ASSETS_TRANSFORM_TIMEOUT_MS, timer.signal).then(() => {
+      throw new Error("图片转存超时")
+    })
     return await Promise.race([promise, timeout])
   } finally {
-    timer?.()
+    signal.removeEventListener("abort", cancel)
+    cancel()
   }
 }
 
@@ -468,34 +477,15 @@ function findUrlInElement(element: any): string | null {
   return null
 }
 
-async function deductCurrency(
-  ctx: Context,
-  session: Session,
-  config: Config,
-  log: AppLogger,
-): Promise<void> {
+async function sendVideoResult(session: Session, url: string, log: AppLogger, signal: AbortSignal): Promise<string[]> {
   try {
-    const userId = session.userId ?? ""
-    await updateUserCurrency(ctx, userId, config.monetaryCost, config.currency, log)
-    const balance = await getUserCurrency(ctx, userId, config.currency, log)
-    await session.send(h.text(text(session, "currencyDeducted", [
-      Math.abs(config.monetaryCost),
-      config.currency,
-      balance,
-    ])))
-  } catch (error) {
-    log.error(`扣除用户 ${session.userId ?? ""} 货币时出错:`, error)
-    await session.send(h.text("货币扣除失败，但视频已生成。"))
-  }
-}
-
-async function sendVideoResult(session: Session, url: string, log: AppLogger): Promise<void> {
-  try {
-    await session.send(h.video(url))
+    const ids = await session.send(h.video(url))
+    if (ids?.length) return ids
   } catch (error) {
     log.warn("发送视频消息失败，改为发送链接:", error)
-    await session.send(url)
   }
+  signal.throwIfAborted()
+  return session.send(url)
 }
 
 async function sendVideoText(
@@ -521,10 +511,4 @@ async function deleteProcessingMessage(
   } catch (error) {
     log.warn("删除视频处理中提示消息失败:", error)
   }
-}
-
-function delay(ctx: Context, ms: number): Promise<void> {
-  return new Promise(resolve => {
-    ctx.setTimeout(resolve, ms)
-  })
 }

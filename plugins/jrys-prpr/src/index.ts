@@ -39,7 +39,6 @@ export function apply(ctx: Context, config: ConfigType) {
     const root = path.join(ctx.baseDir, 'data', 'jrys-prpr')
     const jsonFilePath = path.join(root, 'OriginalImageURL_data.json')
 
-    const retryCounts: Record<string, number> = {} // 使用一个对象来存储每个用户的重试次数
 
     // 初始化字体
     await initializeFont(ctx)
@@ -54,7 +53,7 @@ export function apply(ctx: Context, config: ConfigType) {
     }
 
     // 扩展数据库模型
-    ctx.model.extend("jrysprprdata" as any, {
+    ctx.model.extend("jrysprprdata", {
       userid: "string",
       // 用户ID唯一标识
       channelId: "string",
@@ -102,6 +101,6 @@ export function apply(ctx: Context, config: ConfigType) {
     registerOriginalImageCommand(ctx, config, jsonFilePath, logInfo)
 
     // 注册今日运势主命令
-    registerJrysCommand(ctx, config, jsonFilePath, retryCounts, logInfo)
+    registerJrysCommand(ctx, config, jsonFilePath, ctx.logger(name), logInfo)
   })
 }

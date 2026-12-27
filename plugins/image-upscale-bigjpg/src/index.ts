@@ -1,3 +1,4 @@
+import { BigJpgClient, type TaskResult } from './client';
 import { Context, Schema, Universal, h } from 'koishi';
 
 export const name = 'image-upscale-bigjpg';
@@ -112,19 +113,14 @@ export const Config: Schema<Config> = Schema.intersect([
 interface TaskInfo {
   taskId: string;
   selfId: string;
+  platform: string;
   channelId: string;
   startTime: number;
-}
-
-interface ApiKeyStatus {
-  key: string;
-  isAvailable: boolean;
-  lastFailTime?: number;
+  keyIndex: number;
+  result?: TaskResult;
 }
 
 export function apply(ctx: Context, config: Config) {
-  const UPSCALE_URL = 'https://bigjpg.com/api/task/';
-
   ctx.i18n.define("zh-CN", {
     commands: {
       '放大图片': {
@@ -149,199 +145,77 @@ export function apply(ctx: Context, config: Config) {
     }
   });
 
-  // API Key 管理
-  const apiKeyStatuses: ApiKeyStatus[] = config.apiKeys.map(key => ({
-    key,
-    isAvailable: true
-  }));
-
-  // 任务队列
-  const taskQueue: TaskInfo[] = [];
-
   function logInfo(message: string) {
     if (config.loggerinfo) {
       ctx.logger.info(message);
     }
   }
 
-  // 获取可用的 API Key
-  function getAvailableApiKey(): string | null {
-    const availableKey = apiKeyStatuses.find(status => status.isAvailable);
-    return availableKey ? availableKey.key : null;
-  }
+  const client = new BigJpgClient(ctx, config, logInfo);
+  const taskQueue = new Set<TaskInfo>();
+  let disposed = false;
+  let polling = false;
 
-  // 标记 API Key 不可用
-  function markApiKeyUnavailable(apiKey: string) {
-    const keyStatus = apiKeyStatuses.find(status => status.key === apiKey);
-    if (keyStatus) {
-      keyStatus.isAvailable = false;
-      keyStatus.lastFailTime = Date.now();
-      logInfo(`API Key ${apiKey.slice(0, 10)}... 已标记为不可用`);
-    }
-  }
-
-  // 重置 API Key 状态（可选，用于定期重试）
-  function resetApiKeyStatus() {
+  async function pollTaskStatus() {
     const now = Date.now();
-    apiKeyStatuses.forEach(status => {
-      if (!status.isAvailable && status.lastFailTime && (now - status.lastFailTime > 300000)) { // 5分钟后重试
-        status.isAvailable = true;
-        logInfo(`API Key ${status.key.slice(0, 10)}... 状态已重置为可用`);
-      }
-    });
-  }
-
-  // 放大图片函数
-  async function upscaleImage(style: 'art' | 'photo', noise: '-1' | '0' | '1' | '2' | '3', x2: '1' | '2' | '3' | '4', input: string): Promise<{ success: boolean; taskId?: string; error?: string }> {
-    logInfo(`开始放大图片，参数: style=${style}, noise=${noise}, x2=${x2}, input=${input}`);
-
-    let lastError = '';
-
-    // 依次尝试可用的 API Key，直到成功或全部失败
-    for (const keyStatus of apiKeyStatuses) {
-      if (!keyStatus.isAvailable) continue;
-
-      try {
-        logInfo(`尝试使用 API Key: ${keyStatus.key.slice(0, 10)}...`);
-        const response = await fetch(UPSCALE_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'X-API-KEY': keyStatus.key,
-          },
-          body: JSON.stringify({
-            style,
-            noise,
-            x2,
-            input,
-          }),
-        });
-        const result = await response.json();
-        logInfo(`放大图片响应: ${JSON.stringify(result)}`);
-
-        if (response.ok && result.tid) {
-          logInfo(`使用 API Key ${keyStatus.key.slice(0, 10)}... 成功提交任务`);
-          return { success: true, taskId: result.tid };
-        } else {
-          lastError = result.error || '未知错误';
-          logInfo(`API Key ${keyStatus.key.slice(0, 10)}... 返回错误: ${lastError}`);
-
-          // 如果是 API Key 相关错误，标记为不可用并尝试下一个
-          if (response.status === 401 || response.status === 403) {
-            markApiKeyUnavailable(keyStatus.key);
-            continue; // 继续尝试下一个 key
-          } else {
-            // 如果不是认证错误，可能是其他问题（如参数错误、服务器错误等），直接返回错误
-            return { success: false, error: lastError };
-          }
-        }
-      } catch (error) {
-        lastError = error.message;
-        logInfo(`使用 API Key ${keyStatus.key.slice(0, 10)}... 请求失败: ${error.message}`);
-        // 网络错误等，继续尝试下一个 key
+    const groups = new Map<number, TaskInfo[]>();
+    const pending: TaskInfo[] = [];
+    for (const task of taskQueue) {
+      // 间隔设为 10 分钟时，也应至少尝试一次查询。
+      if (now - task.startTime >= 600000 + config.auto_query_time * 1000) {
+        taskQueue.delete(task);
         continue;
       }
+      pending.push(task);
+      if (task.result) continue;
+      if (!groups.has(task.keyIndex)) groups.set(task.keyIndex, []);
+      groups.get(task.keyIndex).push(task);
+    }
+    for (const [index, tasks] of groups) {
+      if (disposed) return;
+      const results = await client.query(tasks.map(task => task.taskId), index);
+      for (const task of tasks) {
+        const result = results[task.taskId];
+        if (result && ['success', 'failed', 'error', 'fail'].includes(result.status)) task.result = result;
+      }
     }
 
-    return { success: false, error: lastError || '所有 API Key 都不可用' };
+    // 已有结果的任务仅重试投递，不重复请求图片服务。
+    for (const task of pending) {
+      if (disposed) return;
+      if (!task.result) continue;
+      const bot = Object.values(ctx.bots).find(b => b.platform === task.platform && (b.selfId === task.selfId || b.user?.id === task.selfId));
+      if (bot?.status !== Universal.Status.ONLINE) continue;
+      try {
+        let message: string | h;
+        if (config.query_response_mode === 'raw') message = JSON.stringify(task.result, null, 2);
+        else if (task.result.status !== 'success') message = '图片放大任务失败，任务 ID 为 ' + task.taskId;
+        else if (config.query_response_mode === 'image') message = h.image(task.result.url);
+        else message = '放大后的图片链接：' + task.result.url;
+        const ids = await bot.sendMessage(task.channelId, message);
+        if (ids.length) taskQueue.delete(task);
+      } catch (error) {
+        if (!disposed) logInfo('发送任务结果失败，稍后重试。' + String(error));
+      }
+    }
   }
 
-  // 查询任务状态函数
-  async function queryTaskStatus(taskIds: string[]): Promise<any> {
-    logInfo(`查询任务状态，任务ID: ${taskIds.join(',')}`);
-
-    const apiKey = getAvailableApiKey();
-    if (!apiKey) {
-      logInfo('没有可用的 API Key');
-      return null;
-    }
-
+  if (config.auto_query) ctx.setInterval(async () => {
+    if (polling || disposed || !taskQueue.size) return;
+    polling = true;
     try {
-      const url = `${UPSCALE_URL}${taskIds.join(',')}`;
-      const response = await fetch(url, {
-        headers: {
-          'X-API-KEY': apiKey,
-        },
-      });
-      const result = await response.json();
-      logInfo(`查询任务状态响应: ${JSON.stringify(result)}`);
-      if (response.ok) {
-        return result;
-      } else {
-        if (response.status === 401 || response.status === 403) {
-          markApiKeyUnavailable(apiKey);
-        }
-        return null;
-      }
+      await pollTaskStatus();
     } catch (error) {
-      logInfo(`查询任务状态请求失败: ${error.message}`);
-      return null;
+      if (!disposed) ctx.logger.warn('轮询放大任务失败', error);
+    } finally {
+      polling = false;
     }
-  }
+  }, config.auto_query_time * 1000);
 
-  // 后台轮询任务状态
-  async function pollTaskStatus() {
-    if (taskQueue.length === 0) return;
-
-    resetApiKeyStatus(); // 定期重置 API Key 状态
-
-    const currentTime = Date.now();
-    const tasksToQuery = taskQueue.filter(task => currentTime - task.startTime < 600000); // 10分钟超时
-
-    if (tasksToQuery.length === 0) {
-      taskQueue.length = 0; // 清空超时任务
-      return;
-    }
-
-    const taskIds = tasksToQuery.map(task => task.taskId);
-    const result = await queryTaskStatus(taskIds);
-
-    if (!result) return;
-
-    // 处理完成的任务
-    for (const task of tasksToQuery) {
-      const taskResult = result[task.taskId];
-      if (taskResult && taskResult.status === 'success') {
-        try {
-          const bot = Object.values(ctx.bots).find(b => b.selfId === task.selfId || b.user?.id === task.selfId);
-          if (!bot || bot.status !== Universal.Status.ONLINE) {
-            ctx.logger.error(`机器人离线或未找到: ${task.taskId}`);
-            return;
-          }
-          if (bot) {
-            const imageUrl = taskResult.url;
-            let message = '';
-
-            if (config.query_response_mode === 'text') {
-              message = `放大后的图片链接：${imageUrl}`;
-            } else if (config.query_response_mode === 'image') {
-              message = h.image(imageUrl).toString();
-            } else if (config.query_response_mode === 'raw') {
-              message = JSON.stringify(taskResult, null, 2);
-            }
-
-            await bot.sendMessage(task.channelId, message);
-            logInfo(`任务 ${task.taskId} 完成，已发送结果到频道 ${task.channelId}`);
-          }
-        } catch (error) {
-          logInfo(`发送任务结果失败: ${error.message}`);
-        }
-
-        // 从队列中移除已完成的任务
-        const index = taskQueue.findIndex(t => t.taskId === task.taskId);
-        if (index !== -1) {
-          taskQueue.splice(index, 1);
-        }
-      }
-    }
-  }
-
-  // 启动轮询
-  const pollInterval = setInterval(pollTaskStatus, config.auto_query_time * 1000);
-
-  // 插件卸载时清理定时器
   ctx.on('dispose', () => {
-    clearInterval(pollInterval);
+    disposed = true;
+    client.dispose();
+    taskQueue.clear();
   });
 
   // 定义 koishi 指令
@@ -363,14 +237,9 @@ export function apply(ctx: Context, config: Config) {
         h.select(session.quote?.content, "mface").map((a) => a.attrs.url)[0]);
 
       if (!src) {
-        logInfo("暂未输入图片，即将交互获取图片输入");
-      } else {
-        logInfo(src.slice(0, 500));
-      }
-
-      if (!src) {
         const [msgId] = await session.send(session.text(".waitprompt", [config.waitTimeout]));
         const promptcontent = await session.prompt(config.waitTimeout * 1000);
+        if (disposed) return;
         if (promptcontent !== undefined) {
           src = h.select(promptcontent, 'img')[0]?.attrs.src || h.select(promptcontent, 'mface')[0]?.attrs.url;
         }
@@ -387,31 +256,24 @@ export function apply(ctx: Context, config: Config) {
         return;
       }
 
-      logInfo(`用户发送的图片链接: ${src}`);
       logInfo(`放大参数：风格：${options.style}，降噪程度：${options.noise}，放大倍数：${options.x2}`);
 
-      const response = await upscaleImage(
-        options.style as 'art' | 'photo',
-        options.noise as '-1' | '0' | '1' | '2' | '3',
-        options.x2 as '1' | '2' | '3' | '4',
-        src
-      );
-
-      if (response.success && response.taskId) {
-        logInfo(`任务提交成功，任务ID：${response.taskId}`);
-        const waitTip = config.wait_text_tip || session.text('.task-submitted', [response.taskId]);
-        await session.send(config.wait_text_tip ? `${config.wait_text_tip}${response.taskId}` : waitTip);
-
+      const response = await client.submit(options.style, options.noise, options.x2, src);
+      if (disposed) return;
+      if ('taskId' in response) {
         if (config.auto_query) {
-          // 将任务添加到后台轮询队列
-          taskQueue.push({
+          taskQueue.add({
+            keyIndex: response.keyIndex,
             taskId: response.taskId,
             selfId: session.selfId,
+            platform: session.platform,
             channelId: session.channelId,
             startTime: Date.now()
           });
           logInfo(`任务 ${response.taskId} 已添加到后台轮询队列`);
         }
+        const waitTip = config.wait_text_tip || session.text('.task-submitted', [response.taskId]);
+        await session.send(config.wait_text_tip ? `${config.wait_text_tip}${response.taskId}` : waitTip);
       } else {
         return session.text('.submit-failed', [response.error || session.text('.unknown-error')]);
       }
@@ -423,19 +285,20 @@ export function apply(ctx: Context, config: Config) {
       if (taskIds.length === 0) {
         return session.text('.query-no-taskid');
       }
-      const response = await queryTaskStatus(taskIds);
+      const response = await client.query(taskIds);
+      if (disposed) return;
       if (!response || Object.keys(response).length === 0) {
         return session.text('.query-not-found');
       }
+      if (config.query_response_mode === 'raw') return JSON.stringify(response, null, 2);
       for (const taskId in response) {
+        if (disposed) return;
         if (response[taskId].status === 'success') {
           const imageUrl = response[taskId].url;
           if (config.query_response_mode === 'text') {
             await session.send(session.text('.task-result-link', [taskId, imageUrl]));
           } else if (config.query_response_mode === 'image') {
             await session.send(h.image(imageUrl));
-          } else if (config.query_response_mode === 'raw') {
-            await session.send(JSON.stringify(response, null, 2));
           }
         } else {
           await session.send(session.text('.task-status', [taskId, response[taskId].status]));

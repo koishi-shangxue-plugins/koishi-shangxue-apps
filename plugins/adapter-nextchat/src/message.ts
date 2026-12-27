@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { h, Fragment } from 'koishi'
 import { NextChatBot } from './bot'
 import { transformUrl } from './utils'
@@ -42,7 +43,7 @@ export async function fragmentToString(
         // 处理国际化文本
         const path = element.attrs?.path
         if (path && bot.ctx['i18n']) {
-          const i18n = bot.ctx['i18n'] as any
+          const i18n = bot.ctx.i18n
           try {
             const locales = i18n.fallback([])
             const rendered = i18n.render(locales, [path], element.attrs || {})
@@ -165,9 +166,10 @@ export function estimateTokens(text: string): number {
  */
 export function createStreamResponse(content: string, model: string): string {
   const chunks = []
-  const words = content.split('')
+  const id = 'chatcmpl-' + randomUUID()
+  const words = Array.from(content)
   chunks.push({
-    id: `chatcmpl-${Date.now()}`,
+    id,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
     model,
@@ -179,7 +181,7 @@ export function createStreamResponse(content: string, model: string): string {
   })
   for (let i = 0; i < words.length; i++) {
     chunks.push({
-      id: `chatcmpl-${Date.now()}`,
+      id,
       object: 'chat.completion.chunk',
       created: Math.floor(Date.now() / 1000),
       model,
@@ -191,7 +193,7 @@ export function createStreamResponse(content: string, model: string): string {
     })
   }
   chunks.push({
-    id: `chatcmpl-${Date.now()}`,
+    id,
     object: 'chat.completion.chunk',
     created: Math.floor(Date.now() / 1000),
     model,

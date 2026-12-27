@@ -10,7 +10,8 @@ import {
   collectCommandInput,
   fallbackPrompt,
 } from "./args"
-import { checkCurrency, generateImage } from "./generator"
+import { createGenerationGuard, type Generation } from "./currency"
+import { generateImage } from "./generator"
 import { resolveApiModeForInput } from "./mode"
 import { AGENT_VIDEO_COMMAND, generateVideo } from "./video"
 
@@ -18,6 +19,7 @@ import { AGENT_VIDEO_COMMAND, generateVideo } from "./video"
 async function runDirectDrawing(
   ctx: Context,
   session: Session,
+  job: Generation,
   extraContent: string,
   config: Config,
   log: AppLogger,
@@ -28,15 +30,16 @@ async function runDirectDrawing(
     return
   }
 
-  const prompt = await collectDirectPrompt(session, extraContent, config, log)
+  const prompt = await collectDirectPrompt(session, extraContent, config, log, job.signal)
   if (!prompt) return
-  await generateImage(ctx, session, [], prompt, config, log, imagesNumber)
+  await generateImage(ctx, session, job, [], prompt, config, log, imagesNumber)
 }
 
 // 父级自定义绘图与“自定义”子指令共用的流程
 async function runCustomDrawing(
   ctx: Context,
   session: Session,
+  job: Generation,
   argv: Argv,
   inputOption: unknown,
   promptArgs: string[],
@@ -44,7 +47,6 @@ async function runCustomDrawing(
   log: AppLogger,
   commandNames: string[],
 ): Promise<void> {
-  if (!(await checkCurrency(ctx, session, config, log))) return
 
   const options = readOptions(argv)
   // 贪婪参数与 session.content 会重复覆盖同一段提示词，这里统一去重还原
@@ -54,20 +56,21 @@ async function runCustomDrawing(
   const imagesNumber = resolveImagesNumber(options.n)
 
   if (options.d) {
-    await runDirectDrawing(ctx, session, extraContent, config, log, imagesNumber)
+    await runDirectDrawing(ctx, session, job, extraContent, config, log, imagesNumber)
     return
   }
 
-  const parentInput = await collectParentInput(session, extraContent, config, log, input.images)
+  const parentInput = await collectParentInput(session, extraContent, config, log, job.signal, input.images)
   if (!parentInput) return
 
-  await generateImage(ctx, session, parentInput.images, parentInput.prompt, config, log, imagesNumber)
+  await generateImage(ctx, session, job, parentInput.images, parentInput.prompt, config, log, imagesNumber)
 }
 
 // 视频指令：与父级绘图共用提示词/图片收集流程，只替换文案与时长档位
 async function runVideoGeneration(
   ctx: Context,
   session: Session,
+  job: Generation,
   argv: Argv,
   inputOption: unknown,
   promptArgs: string[],
@@ -75,7 +78,6 @@ async function runVideoGeneration(
   log: AppLogger,
   commandNames: string[],
 ): Promise<void> {
-  if (!(await checkCurrency(ctx, session, config, log))) return
 
   // 复用绘图指令的提示词/图片收集流程，只替换文案和 Agnes 图片模式开关
   const videoConfig: Config = {
@@ -90,15 +92,15 @@ async function runVideoGeneration(
   const extraContent = input.promptArgs.join("\n").trim()
 
   if (options.d) {
-    const prompt = await collectDirectPrompt(session, extraContent, videoConfig, log)
+    const prompt = await collectDirectPrompt(session, extraContent, videoConfig, log, job.signal)
     if (!prompt) return
-    await generateVideo(ctx, session, [], prompt, config, log, options.s)
+    await generateVideo(ctx, session, job, [], prompt, config, log, options.s)
     return
   }
 
-  const parentInput = await collectParentInput(session, extraContent, videoConfig, log, input.images)
+  const parentInput = await collectParentInput(session, extraContent, videoConfig, log, job.signal, input.images)
   if (!parentInput) return
-  await generateVideo(ctx, session, parentInput.images, parentInput.prompt, config, log, options.s)
+  await generateVideo(ctx, session, job, parentInput.images, parentInput.prompt, config, log, options.s)
 }
 
 // 指令选项的可读类型：d 为布尔开关，其余为贪婪文本
@@ -121,7 +123,7 @@ function normalizePromptArgs(promptArgs: string[]): string[] {
     .filter(Boolean)
 }
 
-// 选项在指令链上会退化成 unknown，这里做一次显式断言，避免 as any
+// 选项在指令链上会退化成 unknown，这里做一次显式断言
 function readOptions(argv: Argv): ParsedOptions {
   return (argv.options ?? {}) as ParsedOptions
 }
@@ -143,6 +145,7 @@ function resolveImagesNumber(value: unknown): number | undefined {
 
 // 注册父级交互绘图、预设子命令与 i18n
 export function registerCommands(ctx: Context, config: Config, log: AppLogger): void {
+  const run = createGenerationGuard(ctx, config, log)
   ctx.on("ready", () => {
     const imageMessages = {
       invalidimage: "未检测到有效的图片，请重新发送带图片的消息。",
@@ -225,7 +228,9 @@ export function registerCommands(ctx: Context, config: Config, log: AppLogger): 
           if (isParseFailed(argv) && !promptArgs.length) {
             promptArgs = [fallbackPrompt(session)]
           }
-          await runCustomDrawing(ctx, session, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          await run(session, async job => {
+            await runCustomDrawing(ctx, session, job, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          })
         })
 
       // 自定义子指令：与直接调用父级指令的自定义提示词流程保持一致
@@ -243,7 +248,9 @@ export function registerCommands(ctx: Context, config: Config, log: AppLogger): 
           if (isParseFailed(argv) && !promptArgs.length) {
             promptArgs = [fallbackPrompt(session)]
           }
-          await runCustomDrawing(ctx, session, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          await run(session, async job => {
+            await runCustomDrawing(ctx, session, job, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          })
         })
     }
 
@@ -260,17 +267,18 @@ export function registerCommands(ctx: Context, config: Config, log: AppLogger): 
         .action(async (argv, ...promptArgs: string[]) => {
           const { session } = argv
           if (!session) return
-          if (!(await checkCurrency(ctx, session, config, log))) return
 
-          const input = collectCommandInput(session, readOptions(argv).input, promptArgs, collectCommandNames(config))
-          input.promptArgs = normalizePromptArgs(input.promptArgs)
-          const extraContent = input.promptArgs.join("\n").trim()
-          const imagesNumber = resolveImagesNumber(readOptions(argv).n)
-          const images = await collectImages(session, extraContent, config, log, input.images)
-          if (!images) return
+          await run(session, async job => {
+            const input = collectCommandInput(session, readOptions(argv).input, promptArgs, collectCommandNames(config))
+            input.promptArgs = normalizePromptArgs(input.promptArgs)
+            const extraContent = input.promptArgs.join("\n").trim()
+            const imagesNumber = resolveImagesNumber(readOptions(argv).n)
+            const images = await collectImages(session, extraContent, config, log, job.signal, input.images)
+            if (!images) return
 
-          // 子命令固定使用配置里的预设提示词
-          await generateImage(ctx, session, images.images, cmdConfig.prompt, config, log, imagesNumber)
+            // 子命令固定使用配置里的预设提示词
+            await generateImage(ctx, session, job, images.images, cmdConfig.prompt, config, log, imagesNumber)
+          })
         })
     }
 
@@ -290,7 +298,9 @@ export function registerCommands(ctx: Context, config: Config, log: AppLogger): 
           if (isParseFailed(argv) && !promptArgs.length) {
             promptArgs = [fallbackPrompt(session)]
           }
-          await runVideoGeneration(ctx, session, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          await run(session, async job => {
+            await runVideoGeneration(ctx, session, job, argv, readOptions(argv).input, promptArgs, config, log, collectCommandNames(config))
+          })
         })
     }
   })

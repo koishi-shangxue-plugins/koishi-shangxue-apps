@@ -1,9 +1,9 @@
-import { h, Session } from 'koishi'
+import { h, Session, type Context } from 'koishi'
 import { logInfo } from '../index'
 import { CQCode, OneBotMessage } from '../types'
 import { defaultMessageIdMapper, MessageIdMapper, MessageIdMetadata } from './message-id-mapper'
 import { extractMemberRole } from './passive-reply-cache'
-import { conversationKey, decodeStringId, encodeStringId, encodeChannelId, normalizeSelfId, Route } from './ids'
+import { ID_BASE, conversationKey, decodeStringId, encodeStringId, encodeChannelId, normalizeSelfId, Route } from './ids'
 import { normalizeMediaUrl } from './media'
 
 export interface SessionEventOptions {
@@ -142,7 +142,7 @@ async function createMessageEvent(
     botUserId: session.bot?.user?.id,
     messageIdMapper: mapper,
   })
-  const quoteId = session.quote?.id || (session.quote as any)?.messageId
+  const quoteId = session.quote?.id || session.quote?.messageId
   if (quoteId && !messageSegments.some(seg => seg.type === 'reply')) {
     messageSegments.unshift({ type: 'reply', data: { id: mapQuote(mapper, route, String(quoteId)) } })
   }
@@ -155,7 +155,7 @@ async function createMessageEvent(
   const nickname = String(
     session.author?.nick ||
     session.author?.name ||
-    (session as any).username ||
+    session.username ||
     session.userId ||
     '',
   )
@@ -335,6 +335,13 @@ async function elementToSegment(
   options: ElementsToOneBotOptions,
 ): Promise<OneBotMessage | null> {
   switch (element.type) {
+    case 'forward':
+    case 'onebot:forward': {
+      const id = String(element.attrs?.id ?? element.attrs?.resid ?? '')
+      if (!id) return null
+      return forwardSegment(mapper, route, id)
+    }
+
     case 'text':
       return {
         type: 'text',
@@ -436,9 +443,14 @@ async function elementToSegment(
   }
 }
 
+export function forwardSegment(mapper: MessageIdMapper, route: Route, id: string): OneBotMessage {
+  const mapped = mapper.toNumeric(id, { ...route, forwardResource: id })
+  return { type: 'forward', data: { id: String(mapped) } }
+}
+
 function restoreMessage(id: string | number, options: OneBotToElementsOptions) {
   const entry = (options.messageIdMapper ?? defaultMessageIdMapper).getEntry(id)
-  if (!entry || entry.meta?.requestType) throw new Error('Unknown or expired message ID')
+  if (!entry || entry.meta?.requestType || entry.meta?.forwardResource) throw new Error('Unknown or expired message ID')
   if (options.route && (!entry.meta || conversationKey(entry.meta) !== conversationKey(options.route))) {
     throw new Error('The quoted message belongs to a different conversation')
   }
@@ -502,38 +514,24 @@ export async function oneBotMessageToElements(
 
 async function processForwardNode(
   segment: OneBotMessage,
-  ctx: any,
+  ctx: Context,
   options: OneBotToElementsOptions,
 ): Promise<h[]> {
-  const nodeData = segment.data
-
-  if (!nodeData) {
-    return []
+  const data = segment.data
+  if (!data) throw new Error('Missing forward node')
+  if (data.content == null && data.id != null) {
+    // OneBot 编码器通过 message.id 发送原生引用节点。
+    return [h('message', { id: restoreMessage(data.id, options) })]
   }
-
-  if (nodeData.content) {
-    const contentElements = await oneBotMessageToElements(nodeData.content, ctx, options)
-
-    const attrs: Record<string, any> = {}
-
-    if (nodeData.uin || nodeData.user_id) {
-      const userId = nodeData.uin || nodeData.user_id
-      const decodedUserId = await restoreUser(userId, ctx, options)
-      attrs.userId = decodedUserId || String(userId)
-    }
-
-    if (nodeData.name || nodeData.nickname) {
-      attrs.nickname = String(nodeData.name || nodeData.nickname)
-    }
-
-    return [h('message', attrs, contentElements)]
-  } else if (nodeData.id !== undefined && nodeData.id !== null) {
-    const restoredId = restoreMessage(nodeData.id, options)
-    logInfo('Forward node with message id is not fully supported: %s (restored=%s)', nodeData.id, restoredId)
-    return [h.text(`[ ID: ${restoredId}]`)]
-  }
-
-  return []
+  const content = await oneBotMessageToElements(data.content, ctx, options)
+  if (!content.length) throw new Error('Empty forward node')
+  const userId = data.uin ?? data.user_id ?? options.loginId
+  const id = Number(userId) >= ID_BASE || String(userId) === String(options.loginId)
+    ? await restoreUser(userId, ctx, options) : String(userId ?? '')
+  const name = String(data.name ?? data.nickname ?? '')
+  const time = toUnixSeconds(data.time) * 1000
+  // 同时兼容读取 message 属性和读取 author 子元素的编码器。
+  return [h('message', { userId: id, nickname: name, time }, [h('author', { id, name, time }), ...content])]
 }
 
 async function segmentToElement(

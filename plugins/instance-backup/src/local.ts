@@ -1,8 +1,9 @@
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 
-import { Context } from 'koishi'
+import type { Context } from 'koishi'
 
+import { checkedPath, checkParents, contains, missing, withSnapshot } from './snapshot'
 import type { Config } from './config'
 import type { PluginLogger } from './logger'
 
@@ -54,133 +55,112 @@ const IGNORED_FILE_NAMES = new Set([
   'yarn-error.log',
 ])
 
-function isPathInside(parentPath: string, childPath: string): boolean {
-  const relative = path.relative(parentPath, childPath)
-  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
-}
-
 export function resolveStoragePath(baseDir: string, input: string): string {
-  if (path.isAbsolute(input)) return input
   return path.resolve(baseDir, input)
 }
 
 export function resolveSourcePath(baseDir: string, relativePath: string): string {
-  const root = path.resolve(baseDir)
-  const target = path.resolve(root, relativePath)
-  const relative = path.relative(root, target)
-
-  if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) {
-    throw new Error(`备份路径必须位于 koishi 根目录内：${relativePath}`)
-  }
-
-  return target
+  return checkedPath(baseDir, relativePath)
 }
 
 export function resolveBackupDirectory(baseDir: string, config: Config): string {
-  const storageRoot = resolveStoragePath(baseDir, config.areapath)
-  return path.resolve(storageRoot, config.ParentFolderName)
+  const storage = resolveStoragePath(baseDir, config.areapath)
+  const output = checkedPath(storage, config.ParentFolderName)
+  if (path.dirname(output) !== storage || contains(output, baseDir)) {
+    throw new Error('固定备份目录必须是存储目录下的独立子目录')
+  }
+  return output
+}
+
+export async function prepareBackupDirectory(baseDir: string, config: Config) {
+  const output = resolveBackupDirectory(baseDir, config)
+  await fs.mkdir(path.dirname(output), { recursive: true })
+  await checkParents(path.dirname(output), output)
+  try {
+    const git = await fs.lstat(path.join(output, '.git'))
+    if (!git.isDirectory()) throw new Error('不能将链接仓库作为备份目录')
+  } catch (error) {
+    if (!missing(error)) throw error
+  }
+  const folder = path.join(await fs.realpath(path.dirname(output)), path.basename(output))
+  if (contains(folder, await fs.realpath(baseDir))) throw new Error('备份目录与实例根目录冲突')
+  await fs.mkdir(output, { recursive: true })
+  return output
 }
 
 interface CopyOptions {
+  storage: string
   backupDir: string
-  storageRoot: string
+  signal?: AbortSignal
 }
 
-function shouldSkipDirectory(sourcePath: string, options: CopyOptions): boolean {
-  const name = path.basename(sourcePath)
-  if (isPathInside(options.backupDir, sourcePath)) return true
-
-  // 备份存储根目录下的子目录也跳过，避免旧备份被再次复制；根目录本身仍允许进入
-  const storageRoot = path.resolve(options.storageRoot)
-  const currentPath = path.resolve(sourcePath)
-  if (currentPath !== storageRoot && isPathInside(options.storageRoot, sourcePath)) return true
-
-  if (IGNORED_DIRECTORY_NAMES.has(name)) return true
-  return false
-}
-
-async function copyEntry(
-  sourcePath: string,
-  targetPath: string,
-  options: CopyOptions,
-): Promise<void> {
-  const stat = await fs.lstat(sourcePath)
-
-  if (stat.isDirectory()) {
-    if (shouldSkipDirectory(sourcePath, options)) return
-
-    await fs.mkdir(targetPath, { recursive: true })
-    const entries = await fs.readdir(sourcePath, { withFileTypes: true })
-    for (const entry of entries) {
-      await copyEntry(
-        path.join(sourcePath, entry.name),
-        path.join(targetPath, entry.name),
-        options,
-      )
-    }
-    return
+async function copyEntry(source: string, target: string, options: CopyOptions): Promise<boolean> {
+  options.signal?.throwIfAborted()
+  const name = path.basename(source)
+  const stat = await fs.lstat(source)
+  // 不跟随软链接或目录联接，避免递归复制及越界。
+  if (stat.isSymbolicLink() || name.toLowerCase() === '.git') return false
+  const reserved = '.' + path.basename(options.backupDir)
+  if (path.dirname(source) === options.storage && (name === reserved + '.paths.json' || name.startsWith(reserved + '.stage-'))) {
+    return false
   }
-
-  if (IGNORED_FILE_NAMES.has(path.basename(sourcePath))) return
-
-  await fs.mkdir(path.dirname(targetPath), { recursive: true })
-  await fs.copyFile(sourcePath, targetPath)
+  if (stat.isDirectory()) {
+    if (IGNORED_DIRECTORY_NAMES.has(name)) return false
+    if (contains(options.backupDir, source)) return false
+    await fs.mkdir(target, { recursive: true })
+    for (const entry of await fs.readdir(source)) {
+      const child = path.join(source, entry)
+      if (!path.relative(child, options.storage)) continue
+      await copyEntry(child, path.join(target, entry), options)
+    }
+    return true
+  }
+  if (!stat.isFile() || IGNORED_FILE_NAMES.has(name)) return false
+  await fs.mkdir(path.dirname(target), { recursive: true })
+  await fs.copyFile(source, target)
+  return true
 }
 
 export async function createLocalBackup(
   ctx: Context,
   config: Config,
   logger: PluginLogger,
+  signal?: AbortSignal,
 ): Promise<LocalBackupResult> {
-  // 使用固定备份目录，不再生成时间戳快照目录
-  const storageRoot = resolveStoragePath(ctx.baseDir, config.areapath)
-  const backupDir = resolveBackupDirectory(ctx.baseDir, config)
+  const backupDir = await prepareBackupDirectory(ctx.baseDir, config)
+  const storage = await fs.realpath(path.dirname(backupDir))
+  const base = await fs.realpath(ctx.baseDir)
   const files: string[] = []
   const skipped: string[] = []
+  const options = { storage, backupDir: await fs.realpath(backupDir), signal }
 
-  await fs.mkdir(backupDir, { recursive: true })
-
-  for (const item of config.backupList) {
-    let sourcePath: string
-    try {
-      sourcePath = resolveSourcePath(ctx.baseDir, item)
-    } catch (error) {
-      if (!config.skip_nonexistent_films) throw error
-      logger.warn(error instanceof Error ? error.message : String(error))
-      skipped.push(item)
-      continue
-    }
-
-    try {
-      await fs.stat(sourcePath)
-    } catch (error) {
-      if (config.skip_nonexistent_films) {
-        logger.debug(`跳过不存在的备份路径：${item}`)
+  await withSnapshot(backupDir, logger, async next => {
+    for (const item of config.backupList) {
+      signal?.throwIfAborted()
+      const relative = path.relative(ctx.baseDir, resolveSourcePath(ctx.baseDir, item))
+      const source = path.join(base, relative)
+      await checkParents(base, source)
+      try {
+        await fs.lstat(source)
+      } catch (error) {
+        if (!config.skip_nonexistent_films || !missing(error)) throw error
         skipped.push(item)
         continue
       }
-      throw error
+
+      if (contains(options.backupDir, source)) {
+        skipped.push(item)
+        continue
+      }
+      if (files.some(file => contains(path.join(base, file), source))) continue
+      if (await copyEntry(source, path.join(next, relative), options)) {
+        files.push(relative)
+        logger.debug('已暂存', relative)
+      } else {
+        skipped.push(item)
+      }
     }
-
-    // 只跳过当前备份目录自身，避免备份内容被反复复制
-    const sourceInsideBackup = isPathInside(backupDir, sourcePath)
-
-    if (sourceInsideBackup) {
-      logger.warn(`备份源包含本地备份目录，已跳过：${item}`)
-      skipped.push(item)
-      continue
-    }
-
-    const relative = path.relative(ctx.baseDir, sourcePath)
-    const targetPath = path.join(backupDir, relative)
-    await copyEntry(sourcePath, targetPath, { backupDir, storageRoot })
-    files.push(relative)
-    logger.debug(`已复制 ${sourcePath} 到 ${targetPath}`)
-  }
-
-  return {
-    backupDir,
-    files,
-    skipped,
-  }
+    return files
+  }, signal)
+  return { backupDir, files, skipped }
 }

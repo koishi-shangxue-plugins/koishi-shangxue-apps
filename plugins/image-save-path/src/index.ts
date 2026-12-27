@@ -2,7 +2,7 @@ import type { Context } from 'koishi';
 import { Schema, h } from 'koishi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
-import * as crypto from 'node:crypto';
+import { ImageRecords, writeUnique } from './records';
 export const name = "image-save-path";
 export const inject = {
   required: ['http']
@@ -346,10 +346,11 @@ export function apply(ctx: Context, config: PluginConfig) {
     return filename;
   };
 
-  const getImageInfoAndBuffer = async (url, safeFilename, ctx) => {
+  let disposed = false;
+  ctx.on('dispose', () => { disposed = true; });
+  const getImageInfoAndBuffer = async (url, safeFilename, ctx: Context) => {
     try {
       const file = await ctx.http.file(url);
-      loggerinfo('ctx.http.file result:\n', JSON.stringify(file, null, 2));
 
       if (!file || !file.data) {
         throw new Error('无法获取图片数据');
@@ -635,7 +636,8 @@ export function apply(ctx: Context, config: PluginConfig) {
     for (let i = 0; i < urls.length; i++) {
       let url = urls[i];
       try {
-        const { buffer, filename, extension } = await getImageInfoAndBuffer(url, safeFilename, ctx);
+        const { buffer, extension } = await getImageInfoAndBuffer(url, safeFilename, ctx);
+        if (disposed) return;
 
         let fileRoot = path.join(selectedPath, safeFilename);
         let fileExt = `${extension}`; // 使用检测到的后缀
@@ -643,16 +645,16 @@ export function apply(ctx: Context, config: PluginConfig) {
         let index = 0;
 
         loggerinfo('提取到的图片链接：', url);
-        if (config.checkDuplicate) {
-          while (fs.existsSync(targetPath)) {
-            index++;
-            targetPath = `${fileRoot}(${index})${fileExt}`;
-          }
-        }
 
         try {
           if (buffer.byteLength === 0) throw new Error('下载的数据为空');
-          await fs.promises.writeFile(targetPath, Buffer.from(buffer));
+          if (config.checkDuplicate) {
+            const saved = await writeUnique(buffer, i => fileRoot + (i ? '(' + i + ')' : '') + fileExt);
+            targetPath = saved.target;
+            index = saved.index;
+          } else {
+            await fs.promises.writeFile(targetPath, buffer);
+          }
 
           if (index > 0) {
             duplicateMessages.push(session.text(`.image_save_rename`, [safeFilename, index, fileExt]));
@@ -683,78 +685,9 @@ export function apply(ctx: Context, config: PluginConfig) {
     }
   }
 
-  async function calculateHash(filename) {
-    return new Promise<string>((resolve, reject) => {
-      const hash = crypto.createHash('sha256');
-      const stream = fs.createReadStream(filename);
-      stream.on('data', data => hash.update(data));
-      stream.on('end', () => resolve(hash.digest('hex')));
-      stream.on('error', err => reject(err));
-    });
-  }
-
-  function loadHashRecords(filePath) {
-    try {
-      if (fs.existsSync(filePath)) {
-        const fileContent = fs.readFileSync(filePath, 'utf8');
-        if (fileContent) {
-          return JSON.parse(fileContent);
-        }
-      }
-    } catch (error) {
-      ctx.logger.error(`读取或解析哈希记录文件失败: ${error.message}`);
-    }
-    return {};
-  }
-
-
-  function saveHashRecords(filePath, records) {
-    fs.writeFileSync(filePath, JSON.stringify(records, null, 2), 'utf8');
-  }
-
-  const root = path.join(ctx.baseDir, 'data', 'image-save-path');
-  try {
-    fs.mkdirSync(root, { recursive: true });
-  } catch (error) {
-    ctx.logger.error(`Error creating directory: ${error}`);
-  }
-  const hashRecordPath = path.join(ctx.baseDir, 'data', 'image-save-path', 'image-hash-records.json');
-
-  async function downloadAndSaveImage(url, outputPath, ctx, hashRecords, count, session, config) {
-    try {
-      // 使用 generateFilename 函数生成文件名
-      const safeFilename = generateFilename(session, config);
-
-      const { buffer, filename, extension } = await getImageInfoAndBuffer(url, safeFilename, ctx);
-
-      const finalPath = path.join(outputPath, filename); // 使用带后缀的文件名
-      const tempPath = `${finalPath}.tmp`;
-
-      await fs.promises.writeFile(tempPath, buffer);
-      const hash = await calculateHash(tempPath);
-
-      if (!hashRecords[hash]) {
-        hashRecords[hash] = { count: 0, path: "", saved: false };
-      }
-      hashRecords[hash].count++;
-
-      if (hashRecords[hash].count >= count && !hashRecords[hash].saved) {
-        fs.renameSync(tempPath, finalPath);
-        loggerinfo(`图片已保存到：${finalPath}`);
-        hashRecords[hash].path = finalPath;
-        hashRecords[hash].saved = true;
-      } else {
-        fs.unlinkSync(tempPath);
-      }
-
-      saveHashRecords(hashRecordPath, hashRecords);
-    } catch (error) {
-      ctx.logger.error(`处理图片失败：${error}`);
-    }
-  }
-
-
   if (config.autosavePics) {
+    const records = new ImageRecords(path.join(ctx.baseDir, 'data', 'image-save-path', 'image-hash-records.json'));
+    ctx.on('dispose', () => records.dispose());
     ctx.middleware(async (session, next) => {
       const channelId = session.channelId;
       const groupConfig = config.groupListmapping.find(group => group.groupList === channelId && group.enable);
@@ -771,9 +704,15 @@ export function apply(ctx: Context, config: PluginConfig) {
       if (imageLinks?.length > 0) {
         loggerinfo(`收到图片消息，提取到链接：\n${imageLinks}`);
       }
-      const hashRecords = loadHashRecords(hashRecordPath);
       for (const link of imageLinks) {
-        await downloadAndSaveImage(link, groupConfig.defaultsavepath, ctx, hashRecords, groupConfig.count, session, config);
+        if (disposed) break;
+        try {
+          const { buffer, filename } = await getImageInfoAndBuffer(link, generateFilename(session, config), ctx);
+          const target = await records.observe(session.platform, channelId, groupConfig.defaultsavepath, filename, buffer, groupConfig.count);
+          if (target) loggerinfo('图片已保存到：' + target);
+        } catch (error) {
+          ctx.logger.error('处理图片失败', error);
+        }
       }
 
       return next();

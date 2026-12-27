@@ -1,17 +1,26 @@
-import { Bot, Context, Universal, h, Fragment, Session } from 'koishi'
-import type { Config, PendingResponse } from './types'
+import { Bot, Context, Universal, h, Fragment } from 'koishi'
+import type { Config, ChatCompletionRequest } from './types'
 import { logInfo, loggerError } from './logger'
 import { fragmentToString, estimateTokens, createStreamResponse } from './message'
 import { } from '@koishijs/assets'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import { Dialogues } from './dialogues'
+import { randomUUID } from 'node:crypto'
+
 export class NextChatBot extends Bot<Context, Config> {
   static inject = ['server', 'i18n', 'assets']
   private avatarDataUrl: string;
 
+  private readonly dialogues: Dialogues
+  private lifecycle = new AbortController()
+
+  get signal() { return this.lifecycle.signal }
+
   constructor(ctx: Context, config: Config) {
     super(ctx, config, 'nextchat');
+    this.dialogues = new Dialogues(ctx)
     this.selfId = config.selfId || 'nextchat';
     this.user.name = config.selfname || 'nextchat';
 
@@ -32,34 +41,28 @@ export class NextChatBot extends Bot<Context, Config> {
   }
 
   async start() {
+    if (this.signal.aborted) this.lifecycle = new AbortController()
+    this.dialogues.start()
     await super.start()
     this.online()
     const globalBot = this.ctx.bots.find(b => b.platform === 'nextchat' && b.selfId === this.selfId)
-    if (globalBot) {
-    } else {
+    if (!globalBot) {
       loggerError(`[${this.selfId}] Bot未能注册！`)
     }
   }
 
   async stop() {
-    this.offline()
+    this.dialogues.stop()
+    this.lifecycle.abort()
     await super.stop()
   }
 
-  // 用于存储待处理的请求响应
-  private pendingResponses = new Map<string, PendingResponse>();
-
-  // 用于存储等待 prompt 输入的 session
-  private pendingPrompts = new Map<string, {
-    resolve: (value: string) => void;
-    timestamp: number;
-  }>();
-
   // 处理 OpenAI 格式的聊天完成请求
-  async handleChatCompletion(body: any, authority: number, userId: string, username: string, allowedElements: string[]): Promise<any> {
+  async handleChatCompletion(body: ChatCompletionRequest, authority: number, userId: string, username: string, allowedElements: string[]): Promise<any> {
     const { messages, stream = false, model = 'koishi' } = body;
 
-    const lastUserMessage = messages.filter(m => m.role === 'user').pop();
+    const users = messages.filter(m => m.role === 'user')
+    const lastUserMessage = users[users.length - 1]
     if (!lastUserMessage) {
       loggerError(`[${this.selfId}] 未找到用户消息`);
       return this.createResponse('没有找到用户消息。', model, stream);
@@ -89,8 +92,6 @@ export class NextChatBot extends Bot<Context, Config> {
     }
     const channelId = `private:${userId}`;
 
-    logInfo(`[${this.selfId}] 处理用户 ${userId} 消息: `, userMessage);
-
     // 检查是否匹配自动回复关键词
     const autoReplyKeywords = this.config.autoReplyKeywords || [];
     const autoReplyContent = this.config.autoReplyContent || '';
@@ -104,82 +105,17 @@ export class NextChatBot extends Bot<Context, Config> {
       }
     }
 
-    try {
-      // 检查是否有等待 prompt 的 session
-      logInfo(`[${this.selfId}] 检查 pendingPrompts，channelId: ${channelId}`);
-      logInfo(`[${this.selfId}] pendingPrompts 内容:`, Array.from(this.pendingPrompts.keys()));
-
-      const pendingPrompt = this.pendingPrompts.get(channelId);
-      if (pendingPrompt) {
-        // 如果有等待的 prompt，直接将消息传递给它
-        logInfo(`[${this.selfId}] 找到等待的 prompt，将消息传递给它: ${userMessage}`);
-        pendingPrompt.resolve(userMessage);
-        this.pendingPrompts.delete(channelId);
-
-        // 等待原始 session 的响应完成
-        const originalPending = this.pendingResponses.get(channelId);
-        if (originalPending) {
-          logInfo(`[${this.selfId}] 等待原始 session 完成处理`);
-          const responsePromise = new Promise<string>((resolve) => {
-            originalPending.resolve = resolve;
-          });
-
-          const timeoutPromise = new Promise<string>((_, reject) => {
-            setTimeout(() => reject(new Error('响应超时')), 30 * 1000);
-          });
-
-          const responseContent = await Promise.race([responsePromise, timeoutPromise]);
-          logInfo(`[${this.selfId}] prompt 后的完整响应:\n`, responseContent);
-          return this.createResponse(responseContent || ' ', model, stream);
-        }
-
-        // 如果没有找到原始 pending，返回空响应
-        return this.createResponse('', model, stream);
-      }
-
-      logInfo(`[${this.selfId}] 没有找到等待的 prompt，创建新 session`);
-
-      // 创建一个 Promise 来等待响应
-      const responsePromise = new Promise<string>((resolve) => {
-        this.pendingResponses.set(channelId, {
-          resolve,
-          messages: [],
-          allowedElements
-        });
-      });
-
-      // 创建并分发 session，同时传递权限等级
-      const session = this.createSession(userMessage, userId, username, channelId, authority);
-
-      // 通过 dispatch 分发会话，让 Koishi 中间件系统处理
-      this.dispatch(session);
-
-      // 等待响应（设置超时）
-      const timeoutPromise = new Promise<string>((_, reject) => {
-        setTimeout(() => reject(new Error('响应超时')), 30 * 1000);
-      });
-
-      const responseContent = await Promise.race([responsePromise, timeoutPromise]);
-
-      logInfo(`[${this.selfId}] 完整响应内容:\n`, responseContent);
-      return this.createResponse(responseContent || ' ', model, stream);
-
-    } catch (error) {
-      // loggerError(`[${this.selfId}] 处理消息出错:`, error);
-      return this.createResponse(``, model, stream);
-    } finally {
-      // 清理待处理的响应和定时器
-      const pending = this.pendingResponses.get(channelId);
-      if (pending?.timer) {
-        clearTimeout(pending.timer);
-      }
-      this.pendingResponses.delete(channelId);
-    }
+    const previous = users[users.length - 2]
+    const reply = messages.slice(0, messages.lastIndexOf(lastUserMessage)).reverse().find(item => item.role === 'assistant')
+    const session = this.createSession(userMessage, userId, username, channelId, authority)
+    const text = await this.dialogues.request(session, JSON.stringify(lastUserMessage.content),
+      JSON.stringify(previous?.content), typeof reply?.content === 'string' ? reply.content : undefined,
+      allowedElements, current => this.dispatch(current))
+    return this.createResponse(text, model, stream)
   }
 
   // 创建 session
   private createSession(content: string, userId: string, username: string, channelId: string, authority: number) {
-    const bot = this;
     const session = this.session({
       type: 'message',
       subtype: 'private',
@@ -195,7 +131,7 @@ export class NextChatBot extends Bot<Context, Config> {
         name: username,
       },
       message: {
-        id: Date.now().toString(),
+        id: randomUUID(),
         content: content,
         elements: h.parse(content),
       },
@@ -207,45 +143,6 @@ export class NextChatBot extends Bot<Context, Config> {
 
     // 将权限等级附加到 session 的一个临时属性上
     session['_authority'] = authority;
-
-    // 保存原始的 prompt 方法
-    const originalPrompt = session.prompt.bind(session);
-
-    // 创建一个包装函数来处理跨请求的 prompt
-    const wrappedPrompt = function (this: any, ...args: any[]): any {
-      // 如果第一个参数是数字（超时时间）
-      if (typeof args[0] === 'number' || args[0] === undefined) {
-        const timeout = args[0];
-        logInfo(`[${bot.selfId}] session.prompt 被调用，channelId: ${channelId}, timeout: ${timeout}`);
-
-        // 创建一个 Promise 来等待下一条消息
-        return new Promise<string>((resolve, reject) => {
-          logInfo(`[${bot.selfId}] 将 prompt resolve 存入 pendingPrompts，channelId: ${channelId}`);
-          bot.pendingPrompts.set(channelId, {
-            resolve,
-            timestamp: Date.now()
-          });
-          logInfo(`[${bot.selfId}] pendingPrompts 当前内容:`, Array.from(bot.pendingPrompts.keys()));
-
-          // 设置超时
-          const timeoutMs = timeout || 60000;
-          setTimeout(() => {
-            if (bot.pendingPrompts.has(channelId)) {
-              logInfo(`[${bot.selfId}] prompt 超时，channelId: ${channelId}`);
-              bot.pendingPrompts.delete(channelId);
-              reject(new Error('Prompt timeout'));
-            }
-          }, timeoutMs);
-        });
-      } else {
-        // 否则调用原始的 prompt 方法（带回调的版本）
-        logInfo(`[${bot.selfId}] 调用原始 prompt 方法（带回调）`);
-        return originalPrompt.apply(this, args);
-      }
-    };
-
-    // 替换 prompt 方法
-    session.prompt = wrappedPrompt as any;
 
     return session;
   }
@@ -260,7 +157,7 @@ export class NextChatBot extends Bot<Context, Config> {
       }
     } else {
       return {
-        id: `chatcmpl-${Date.now()}`,
+        id: 'chatcmpl-' + randomUUID(),
         object: 'chat.completion',
         created: Math.floor(Date.now() / 1000),
         model,
@@ -286,39 +183,13 @@ export class NextChatBot extends Bot<Context, Config> {
     return createStreamResponse(content, model)
   }
 
-  async sendMessage(channelId: string, content: Fragment): Promise<string[]> {
-    const pending = this.pendingResponses.get(channelId);
-    if (pending) {
-      const contentStr = await fragmentToString(this, content, pending.allowedElements);
-      pending.messages.push(contentStr);
-
-      // 如果已经有定时器，先清除它
-      if (pending.timer) {
-        clearTimeout(pending.timer);
-      }
-
-      // 检查是否有等待的 prompt，如果有则不要 resolve
-      if (this.pendingPrompts.has(channelId)) {
-        logInfo(`[${this.selfId}] 检测到 prompt 等待中，不 resolve 响应`);
-        // 不设置定时器，等待 prompt 完成
-      } else {
-        // 设置新的定时器，50ms 后 resolve
-        pending.timer = setTimeout(() => {
-          const fullResponse = pending.messages.join('\n');
-          pending.resolve(fullResponse);
-        }, 50);
-      }
-
-      // 返回一个虚拟的消息 ID
-      return [Date.now().toString()];
-    }
-
-    loggerError(`[${this.selfId}] sendMessage 被意外调用，无待处理请求`, { channelId });
-    return [];
+  async sendMessage(channelId: string, content: Fragment, referrer?: unknown, options?: Universal.SendOptions): Promise<string[]> {
+    const sent = await this.dialogues.send(channelId, options, allowed => fragmentToString(this, content, allowed))
+    return sent ? [randomUUID()] : []
   }
 
-  async sendPrivateMessage(userId: string, content: Fragment): Promise<string[]> {
-    return []
+  async sendPrivateMessage(userId: string, content: Fragment, guildId?: string, options?: Universal.SendOptions): Promise<string[]> {
+    return this.sendMessage('private:' + userId, content, undefined, options)
   }
 
   async deleteMessage(channelId: string, messageId: string): Promise<void> { }

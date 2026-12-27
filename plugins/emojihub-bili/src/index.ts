@@ -28,11 +28,15 @@ export function apply(ctx: Context, config: Config) {
     if (!ctx.canvas) throw new Error('canvas service not available');
     logInfo(config, `获取本地图片尺寸，canvasSource: ${canvasSource}`);
     const canvasimage = await loadCanvasImageSource(ctx, canvasSource);
-    // @ts-ignore
-    const width = canvasimage.naturalWidth || canvasimage.width;
-    // @ts-ignore
-    const height = canvasimage.naturalHeight || canvasimage.height;
-    return { width, height };
+    try {
+      // @ts-ignore
+      const width = canvasimage.naturalWidth || canvasimage.width;
+      // @ts-ignore
+      const height = canvasimage.naturalHeight || canvasimage.height;
+      return { width, height };
+    } finally {
+      await canvasimage.dispose();
+    }
   }
 
   async function resolveAssetsUrlForMarkdown(imageUrl: string, imagePath?: string) {

@@ -1,7 +1,7 @@
 import type {} from 'koishi-plugin-canvas';
 import type {} from 'koishi-plugin-puppeteer';
 import type { Context } from 'koishi';
-import { Schema, Logger, h } from 'koishi';
+import { Schema, Logger, h, sleep } from 'koishi';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 
@@ -86,7 +86,7 @@ export async function apply(ctx: Context, config: PluginConfig) {
     };
 
     // 加载水印图片并获取其尺寸
-    const watermarkBase64 = fs.readFileSync(config.Watermarkpath, { encoding: 'base64' });
+    const watermarkBase64 = await fs.promises.readFile(config.Watermarkpath, { encoding: 'base64' });
     ctx.command("无语 [text] [img]", "无语思维插件")
         .alias("思维")
         .example("无语")
@@ -144,8 +144,14 @@ export async function apply(ctx: Context, config: PluginConfig) {
 
             try {
                 const canvasImage = await ctx.canvas.loadImage(img) as Awaited<ReturnType<typeof ctx.canvas.loadImage>> & { width?: number; height?: number };
-                const originalWidth = canvasImage.naturalWidth || canvasImage.width;
-                const originalHeight = canvasImage.naturalHeight || canvasImage.height;
+                let originalWidth: number;
+                let originalHeight: number;
+                try {
+                    originalWidth = canvasImage.naturalWidth || canvasImage.width;
+                    originalHeight = canvasImage.naturalHeight || canvasImage.height;
+                } finally {
+                    await canvasImage.dispose();
+                }
 
                 log(`图片尺寸: ${originalWidth}x${originalHeight}`);
 
@@ -231,7 +237,7 @@ white-space: pre-wrap;
 </html>
 `);
 
-                await new Promise(resolve => setTimeout(resolve, 1000));
+                await sleep(1000);
 
                 const container = await page.$('.container');
                 const boundingBox = await container.boundingBox();

@@ -1,4 +1,4 @@
-import { Context, Logger, Schema, Session, h } from 'koishi'
+import { Context, Logger, Schema, Session, h, sleep } from 'koishi'
 import { } from 'koishi-plugin-puppeteer'
 
 import { readFileSync } from 'node:fs'
@@ -105,10 +105,15 @@ export function apply(ctx: Context, config: Config) {
   ctx.on('ready', () => {
 
     const generationSessions = new Map<string, {
-      questions: string[];
+      controller: AbortController;
       answers: string[];
       currentIndex: number;
     }>();
+
+    ctx.on('dispose', () => {
+      for (const task of generationSessions.values()) task.controller.abort();
+      generationSessions.clear();
+    });
 
     ctx.i18n.define("zh-CN", {
       commands: {
@@ -144,85 +149,58 @@ export function apply(ctx: Context, config: Config) {
     ctx
       .command(`${config.commandName}.${config.commandName1}`)
       .action(async ({ session }) => {
-        try {
-          // 仅允许私聊
-          if (config.privateOnly && !session.isDirect) {
-            return session.text('.private_only');
-          }
-
-          const userId = session.userId;
-
-          // 已经在生成过程中
-          if (generationSessions.has(userId)) {
+        if (config.privateOnly && !session.isDirect) return session.text('.private_only');
+        const userId = session.uid;
+        if (generationSessions.has(userId)) {
             return session.text('.already_generating', [`${config.commandName}.${config.commandName2}`]);
-          }
-
+        }
+        const controller = new AbortController();
+        const { signal } = controller;
+        const task = { controller, answers: [], currentIndex: 0 };
+        generationSessions.set(userId, task);
+        try {
           await session.send(session.text('.welcome', [`${config.commandName}.${config.commandName2}`]));
-
-          // 获取问题列表
-          const questions = await getQuestions(ctx);
-          if (!questions) {
-            return session.text('.get_questions_failed');
-          }
-
-          // 初始化生成会话
-          generationSessions.set(userId, {
-            questions,
-            answers: [],
-            currentIndex: 0
-          });
-
-          // 问答
+          if (signal.aborted) return;
+          const questions = await getQuestions(ctx, signal);
+          if (signal.aborted) return;
+          if (!questions) return session.text('.get_questions_failed');
           const answers = await conductQuestionnaire(session, questions);
-          if (!answers) {
-            generationSessions.delete(userId);
-            return; // 已在函数内处理消息
-          }
-
-          // 生成
-          const characterData = await generateCharacter(ctx, answers);
-          if (!characterData) {
-            generationSessions.delete(userId);
-            return session.text('.generation_failed');
-          }
-
+          if (!answers || signal.aborted) return;
+          const characterData = await generateCharacter(ctx, answers, signal);
+          if (signal.aborted) return;
+          if (!characterData) return session.text('.generation_failed');
           const imageBuffer = await renderCharacterCard(ctx, characterData);
-          if (!imageBuffer) {
-            generationSessions.delete(userId);
-            return session.text('.render_failed');
-          }
-
-          // 清理
-          generationSessions.delete(userId);
-          logInfo('魔法少女人设生成完成');
+          if (signal.aborted) return;
+          if (!imageBuffer) return session.text('.render_failed');
           await session.send(session.text('.generation_complete'));
-          await session.send(h.image(imageBuffer, 'image/png'));
-          return
-
+          if (!signal.aborted) await session.send(h.image(imageBuffer, 'image/png'));
         } catch (error) {
-          generationSessions.delete(session.userId);
+          if (signal.aborted) return;
           ctx.logger.error('生成过程中发生错误:', error);
           return session.text('.error');
+        } finally {
+          if (generationSessions.get(userId) === task) generationSessions.delete(userId);
         }
       })
 
     ctx
       .command(`${config.commandName}.${config.commandName2}`)
       .action(async ({ session }) => {
-        const userId = session.userId;
+        const userId = session.uid;
 
         if (!generationSessions.has(userId)) {
           return session.text('.no_generation', [`${config.commandName}.${config.commandName1}`]);
         }
 
+        generationSessions.get(userId)?.controller.abort();
         generationSessions.delete(userId);
         return session.text('.cancelled');
       })
 
-    async function getQuestions(ctx: Context): Promise<string[] | null> {
+    async function getQuestions(ctx: Context, signal: AbortSignal): Promise<string[] | null> {
       try {
         logInfo('正在获取问题列表...');
-        const response = await ctx.http.get('https://masagen.colanns.me/locales/zh/questionnaire.json');
+        const response = await ctx.http.get('https://masagen.colanns.me/locales/zh/questionnaire.json', { signal });
         const data = response as QuestionnaireResponse;
         logInfo(`获取到 ${data.questions.length} 个问题`);
         return data.questions;
@@ -233,7 +211,7 @@ export function apply(ctx: Context, config: Config) {
     }
 
     async function conductQuestionnaire(session: Session, questions: string[]): Promise<string[] | null> {
-      const userId = session.userId;
+      const userId = session.uid;
       const sessionData = generationSessions.get(userId);
       if (!sessionData) return null;
 
@@ -241,7 +219,7 @@ export function apply(ctx: Context, config: Config) {
 
         for (let i = 0; i < questions.length; i++) {
           // 检查会话是否还存在（可能被取消了）
-          if (!generationSessions.has(userId)) {
+          if (sessionData.controller.signal.aborted) {
             return null;
           }
 
@@ -251,7 +229,7 @@ export function apply(ctx: Context, config: Config) {
           const answer = await session.prompt(config.defaultPromptTime * 1000);
 
           // 再次检查会话是否还存在
-          if (!generationSessions.has(userId)) {
+          if (sessionData.controller.signal.aborted) {
             return null;
           }
 
@@ -281,7 +259,7 @@ export function apply(ctx: Context, config: Config) {
       }
     }
 
-    async function generateCharacter(ctx: Context, answers: string[]): Promise<CharacterData | null> {
+    async function generateCharacter(ctx: Context, answers: string[], signal: AbortSignal): Promise<CharacterData | null> {
       try {
         logInfo('正在调用角色生成API...');
 
@@ -291,6 +269,7 @@ export function apply(ctx: Context, config: Config) {
         };
 
         const response = await ctx.http.post('https://masagen.colanns.me/api/generate-majo', requestData, {
+          signal,
           timeout: config.responseTimeout * 1000
         });
 
@@ -311,32 +290,33 @@ export function apply(ctx: Context, config: Config) {
           return null;
         }
         const page = await ctx.puppeteer.page();
+        try {
+          await page.setContent(htmlContent);
+          await page.setViewport({ width: 900, height: 1200 });
 
-        await page.setContent(htmlContent);
-        await page.setViewport({ width: 900, height: 1200 });
+          // 等待加载
+          await sleep(1000);
 
-        // 等待加载
-        await new Promise(resolve => setTimeout(resolve, 1000));
+          const element = await page.$('.fade-in');
+          if (!element) {
+            logInfo('未找到fade-in元素，使用全页截图');
+            const screenshot = await page.screenshot({
+              type: 'png',
+              fullPage: true
+            });
+            return screenshot as Buffer;
+          }
 
-        const element = await page.$('.fade-in');
-        if (!element) {
-          logInfo('未找到fade-in元素，使用全页截图');
-          const screenshot = await page.screenshot({
-            type: 'png',
-            fullPage: true
+          const screenshot = await element.screenshot({
+            type: 'png'
           });
-          await page.close();
+
+          logInfo('角色卡片生成完成');
+
           return screenshot as Buffer;
+        } finally {
+          await page.close();
         }
-
-        const screenshot = await element.screenshot({
-          type: 'png'
-        });
-
-        await page.close();
-        logInfo('角色卡片生成完成');
-
-        return screenshot as Buffer;
 
       } catch (error) {
         ctx.logger.error('角色卡片生成失败:', error);

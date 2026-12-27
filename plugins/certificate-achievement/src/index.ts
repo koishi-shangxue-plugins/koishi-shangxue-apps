@@ -78,59 +78,62 @@ export async function apply(ctx: Context, config: Config) {
 
   async function renderImage(name: string, title: string, classname: string): Promise<Buffer> {
     const page = await ctx.puppeteer.page();
-    await page.setViewport({ width: 1214, height: 902, deviceScaleFactor: 1 });
-    const filePath = path.join(__dirname, './../data/certificate-new.jpg');
-    const imageDataURL = await getImageDataURL(filePath);
+    try {
+      await page.setViewport({ width: 1214, height: 902, deviceScaleFactor: 1 });
+      const filePath = path.join(__dirname, './../data/certificate-new.jpg');
+      const imageDataURL = await getImageDataURL(filePath);
 
-    // 处理自定义文本，保留换行和缩进
-    const processedText = config.customText.replace(/\\n\s*/g, '\n');
+      // 处理自定义文本，保留换行和缩进
+      const processedText = config.customText.replace(/\\n\s*/g, '\n');
 
-    const htmlContent = `
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Image Text Overlay</title>
-<style>
-body { margin: 0; height: 100vh; display: flex; justify-content: center; align-items: center; background-color: #f0f0f0; }
-#image-container { position: relative; display: inline-block; max-width: 100%; height: auto; }
-#image-container img { display: block; width: 100%; height: auto; max-width: 1219px; max-height: 902px; }
-.name-text-overlay { position: absolute; color: black; font-size: 40px; font-family: Arial, sans-serif; }
-.bottom-text-overlay { position: absolute; color: black; font-size: 30px; font-family: Arial, sans-serif; }
-.centered-text-overlay { position: absolute; color: black; font-size: 60px; font-family: Arial, sans-serif; }
-.bold-text { font-weight: bold; }
-.left-center { top: 37%; left: 22%; transform: translate(-50%, -50%); }
-.custom-text { 
-  position: absolute; 
-  top: 44%; 
-  left: 50%; 
-  transform: translateX(-50%); 
-  font-size: 36px; 
-  width: 70%; 
-  text-align: left; 
-  white-space: pre-wrap; 
-  padding-left: 100px;
-}
-.title-text { top: 62%; left: 50%; transform: translate(-50%, -50%); }
-.right-bottom { bottom: 18%; right: 25%; }
-</style>
-</head>
-<body>
-<div id="image-container">
-<img src="${imageDataURL}" alt="Certificate">
-<div class="name-text-overlay left-center">${name}</div>
-<div class="custom-text">${processedText}</div>
-<div class="centered-text-overlay title-text">${title}</div>
-<div class="bottom-text-overlay right-bottom">${classname}</div>
-</div>
-</body>
-</html>`;
+      const htmlContent = `
+  <!DOCTYPE html>
+  <html lang="en">
+  <head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Image Text Overlay</title>
+  <style>
+  body { margin: 0; height: 100vh; display: flex; justify-content: center; align-items: center; background-color: #f0f0f0; }
+  #image-container { position: relative; display: inline-block; max-width: 100%; height: auto; }
+  #image-container img { display: block; width: 100%; height: auto; max-width: 1219px; max-height: 902px; }
+  .name-text-overlay { position: absolute; color: black; font-size: 40px; font-family: Arial, sans-serif; }
+  .bottom-text-overlay { position: absolute; color: black; font-size: 30px; font-family: Arial, sans-serif; }
+  .centered-text-overlay { position: absolute; color: black; font-size: 60px; font-family: Arial, sans-serif; }
+  .bold-text { font-weight: bold; }
+  .left-center { top: 37%; left: 22%; transform: translate(-50%, -50%); }
+  .custom-text {
+    position: absolute;
+    top: 44%;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 36px;
+    width: 70%;
+    text-align: left;
+    white-space: pre-wrap;
+    padding-left: 100px;
+  }
+  .title-text { top: 62%; left: 50%; transform: translate(-50%, -50%); }
+  .right-bottom { bottom: 18%; right: 25%; }
+  </style>
+  </head>
+  <body>
+  <div id="image-container">
+  <img src="${imageDataURL}" alt="Certificate">
+  <div class="name-text-overlay left-center">${name}</div>
+  <div class="custom-text">${processedText}</div>
+  <div class="centered-text-overlay title-text">${title}</div>
+  <div class="bottom-text-overlay right-bottom">${classname}</div>
+  </div>
+  </body>
+  </html>`;
 
-    await page.setContent(htmlContent, { waitUntil: 'load' });
+      await page.setContent(htmlContent, { waitUntil: 'load' });
 
-    const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
-    await page.close();
-    return imageBuffer;
+      const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
+      return imageBuffer;
+    } finally {
+      await page.close();
+    }
   }
 }

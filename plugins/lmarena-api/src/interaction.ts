@@ -44,9 +44,11 @@ export async function collectImages(
   extraContent: string,
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
   presetImages: string[] = [],
 ): Promise<ImageCollection | null> {
   const images = await collectSessionImages(session, extraContent, presetImages)
+  if (signal.aborted) return null
   const textParts: string[] = []
   if (extraContent) {
     textParts.push(extractTextFromMessage(extraContent))
@@ -72,11 +74,8 @@ export async function collectImages(
     )
 
     try {
-      const reply = await session.prompt(config.waitTimeout * 1000)
-      if (!reply) {
-        await session.send(h.text(session.text(`commands.${config.basename}.messages.promptTimeout`)))
-        return null
-      }
+      const reply = await waitForInput(session, config, log, signal)
+      if (!reply) return null
 
       const replyImages = [
         ...extractImagesFromMessage(reply),
@@ -85,7 +84,6 @@ export async function collectImages(
       const replyText = extractTextFromMessage(reply)
 
       if (replyImages.length === 0) {
-        await deleteHintMessage(session, needImagesMessageId, log, "图片交互提示")
         if (useOptionalImage && replyText) {
           if (!text) text = replyText
           log.info("未检测到参考图片，将按提示词直接文生图")
@@ -101,16 +99,9 @@ export async function collectImages(
 
       images.push(...replyImages)
       if (!text) text = replyText
-      await deleteHintMessage(session, needImagesMessageId, log, "图片交互提示")
       log.info(`通过交互模式收集到 ${images.length} 张图片:`, images)
-    } catch (error) {
-      if (isTimeoutError(error)) {
-        await session.send(h.text(session.text(`commands.${config.basename}.messages.promptTimeout`)))
-      } else {
-        log.error("交互式图片输入失败:", error)
-        await session.send(h.text(session.text(`commands.${config.basename}.messages.promptError`)))
-      }
-      return null
+    } finally {
+      await deleteHintMessage(session, needImagesMessageId, log, "图片交互提示")
     }
   }
 
@@ -125,6 +116,7 @@ export async function collectDirectPrompt(
   extraContent: string,
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
 ): Promise<string | null> {
   const prompt = extractTextFromMessage(extraContent).trim()
   if (prompt) return prompt
@@ -132,8 +124,11 @@ export async function collectDirectPrompt(
   const [needPromptMessageId] = await session.send(
     h.text(session.text(`commands.${config.basename}.messages.needPrompt`)),
   )
-  const reply = await waitForInput(session, config, log)
-  if (!reply) return null
+  const reply = await waitForInput(session, config, log, signal)
+  if (!reply) {
+    await deleteHintMessage(session, needPromptMessageId, log, "提示词交互提示")
+    return null
+  }
 
   const replyText = extractTextFromMessage(reply)
   if (!replyText) {
@@ -153,17 +148,22 @@ export async function collectParentInput(
   extraContent: string,
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
   presetImages: string[] = [],
 ): Promise<ParentInput | null> {
   const images = await collectSessionImages(session, extraContent, presetImages)
+  if (signal.aborted) return null
   let prompt = extractTextFromMessage(extraContent).trim()
 
   if (!prompt) {
     const [needPromptMessageId] = await session.send(
       h.text(session.text(`commands.${config.basename}.messages.needPrompt`)),
     )
-    const reply = await waitForInput(session, config, log)
-    if (!reply) return null
+    const reply = await waitForInput(session, config, log, signal)
+    if (!reply) {
+      await deleteHintMessage(session, needPromptMessageId, log, "提示词交互提示")
+      return null
+    }
 
     const replyText = extractTextFromMessage(reply)
     if (!replyText) {
@@ -183,7 +183,7 @@ export async function collectParentInput(
   if (images.length === 0) {
     const mode = resolveApiModeForInput(config, false)
     if (mode === "edits" || shouldAskOptionalImage(config)) {
-      const collection = await collectImages(session, "", config, log)
+      const collection = await collectImages(session, "", config, log, signal)
       if (!collection) return null
       images.push(...collection.images)
     } else {
@@ -208,15 +208,19 @@ async function waitForInput(
   session: Session,
   config: Config,
   log: AppLogger,
+  signal: AbortSignal,
 ): Promise<string | null> {
   try {
+    if (signal.aborted) return null
     const reply = await session.prompt(config.waitTimeout * 1000)
+    if (signal.aborted) return null
     if (!reply) {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.promptTimeout`)))
       return null
     }
     return reply
   } catch (error) {
+    if (signal.aborted) return null
     if (isTimeoutError(error)) {
       await session.send(h.text(session.text(`commands.${config.basename}.messages.promptTimeout`)))
     } else {

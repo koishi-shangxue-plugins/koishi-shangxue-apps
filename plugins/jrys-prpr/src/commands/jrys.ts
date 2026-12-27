@@ -1,9 +1,10 @@
-import { Context, h } from 'koishi'
+import { Context, h, Logger } from 'koishi'
 import type { Config } from '../types'
 import { getRandomBackground } from '../utils/background'
 import { getJrys } from '../utils/jrys'
-import { alreadySignedInToday, recordSignIn, updateUserCurrency } from '../utils/database'
+import { createSignIn } from '../utils/database'
 import { convertToBase64image, getImageFile } from '../utils/image'
+import { renderFortuneCardImage } from '../utils/render-card'
 import { sendImageMessage } from '../utils/message-sender'
 
 /**
@@ -13,108 +14,71 @@ export function registerJrysCommand(
   ctx: Context,
   config: Config,
   jsonFilePath: string,
-  retryCounts: Record<string, number>,
+  logger: Logger,
   logInfo: (...args: any[]) => void
 ) {
+  let disposed = false
+  const signIn = createSignIn(ctx, config, () => disposed)
+  ctx.on('dispose', () => { disposed = true })
   ctx.command(`${config.command}`, { authority: 1 })
     .userFields(["id"])
     .option('split', '-s 以图文输出今日运势')
     .action(async ({ session, options }) => {
-      let hasSignedInToday = await alreadySignedInToday(ctx, session.userId, session.channelId, config)
-      retryCounts[session.userId] = retryCounts[session.userId] || 0 // 初始化重试次数
-      let Checkin_HintText_messageid: any
-      let backgroundImage = getRandomBackground(config)
-      let BackgroundURL = backgroundImage.replace(/\\/g, '/')
-      const dJson = await getJrys(session, config, logInfo)
+      if (disposed) return
+      const now = new Date()
+      const dJson = await getJrys(session, config, logInfo, now)
+      if (disposed) return
+      const hints = config.Checkin_HintText && config.Checkin_HintText !== 'unset'
+        ? await session.send(config.Checkin_HintText) : []
+      // 只在素材和卡片就绪后结算；重试发送时复用同一笔结果。
+      let settlement: Promise<boolean> | undefined
+      let settlementFailed = false
+      const settle = () => settlement ??= signIn(session.userId, session.channelId, session.user?.id, now)
+        .catch(error => {
+          settlementFailed = true
+          throw error
+        })
+      const retries = config.retryexecute && Number.isFinite(config.maxretrytimes) ? config.maxretrytimes : 0
 
-      if (options.split) {
-        // 如果开启了分离模式，那就只返回图文消息内容。即文字运势内容与背景图片
-        if (config.Checkin_HintText && config.Checkin_HintText !== 'unset') {
-          Checkin_HintText_messageid = await session.send(config.Checkin_HintText)
-        }
-
-        let textjrys = `
-${dJson.fortuneSummary}
-${dJson.luckyStar}\n
-${dJson.signText}\n
-${dJson.unsignText}\n
-`
-        let enablecurrencymessage: any
-
-        if (config.enablecurrency) {
-          if (hasSignedInToday) {
-            enablecurrencymessage = h.text(session.text(".hasSignedInTodaysplit"))
-          } else {
-            enablecurrencymessage = h.text(session.text(".CurrencyGetbackgroundimagesplit", [config.maintenanceCostPerUnit]))
-          }
-        }
-        let backgroundImage = getRandomBackground(config)
-        let BackgroundURL = backgroundImage.replace(/\\/g, '/')
-        let BackgroundURL_base64 = await convertToBase64image(ctx, BackgroundURL, logInfo)
-        let message = [
-          h.image(BackgroundURL_base64),
-          h.text(textjrys),
-          enablecurrencymessage
-        ]
-        if (config.enablecurrency && !hasSignedInToday) {
-          await updateUserCurrency(ctx, String(session.user.id), config.maintenanceCostPerUnit, config.currency, logInfo)
-        }
-        await recordSignIn(ctx, session.userId, session.channelId)
-        await session.send(message)
-        if (Checkin_HintText_messageid && config.recallCheckin_HintText) {
-          await session.bot.deleteMessage(session.channelId, Checkin_HintText_messageid)
-        }
-        return
-      }
-
-      if (config.Checkin_HintText && config.Checkin_HintText !== 'unset') {
-        Checkin_HintText_messageid = await session.send(config.Checkin_HintText)
-      }
-
-      let page: any
       try {
-        const { buffer: imageBuffer, mimeType: imageMimeType } = await getImageFile(ctx, BackgroundURL)
-
-        if (config.enablecurrency && !hasSignedInToday) {
-          await updateUserCurrency(ctx, String(session.user.id), config.maintenanceCostPerUnit, config.currency, logInfo)
-        }
-
-        // 发送图片消息
-        await sendImageMessage(ctx, session, config, dJson, imageBuffer, imageMimeType, BackgroundURL, hasSignedInToday, jsonFilePath, logInfo)
-
-
-        if (Checkin_HintText_messageid && config.recallCheckin_HintText) {
-          await session.bot.deleteMessage(session.channelId, Checkin_HintText_messageid)
-        }
-      } catch (e) {
-        const errorTime = new Date().toISOString() // 获取错误发生时间的ISO格式
-        ctx.logger.error(`状态渲染失败 [${errorTime}]: `, e) // 记录错误信息并包含时间戳
-
-        if (config.retryexecute && retryCounts[session.userId] < config.maxretrytimes) {
-          retryCounts[session.userId]++
-          ctx.logger.warn(`用户 ${session.userId} 尝试第 ${retryCounts[session.userId]} 次重试...`)
+        for (let attempt = 0; ; attempt++) {
+          if (disposed) return
           try {
-            await session.execute(config.command) // 使用 session.execute 重试
-            delete retryCounts[session.userId] // 执行成功，删除重试次数
-            return // 阻止发送错误消息，因为我们正在重试
-          } catch (retryError) {
-            ctx.logger.error(`重试失败 [${errorTime}]: `, retryError)
-            // 重试失败，继续执行错误处理
+            const url = getRandomBackground(config).replace(/\\/g, '/')
+            if (options.split) {
+              const image = await convertToBase64image(ctx, url, logInfo)
+              if (disposed) return
+              const hasSignedInToday = await settle()
+              if (disposed) return
+              const text = [dJson.fortuneSummary, dJson.luckyStar, dJson.signText, dJson.unsignText].join('\n\n')
+              const message = [h.image(image), h.text(text)]
+              if (config.enablecurrency) {
+                message.push(h.text(hasSignedInToday ? session.text('.hasSignedInTodaysplit')
+                  : session.text('.CurrencyGetbackgroundimagesplit', [config.maintenanceCostPerUnit])))
+              }
+              await session.send(message)
+            } else {
+              const { buffer, mimeType } = await getImageFile(ctx, url)
+              if (disposed) return
+              const simple = config.GetOriginalImage_Command_HintText === '0'
+              const image = simple ? buffer : await renderFortuneCardImage(ctx, session, config, dJson, buffer, mimeType, logInfo, now)
+              if (disposed) return
+              const hasSignedInToday = await settle()
+              if (disposed) return
+              await sendImageMessage(ctx, session, config, dJson, image, simple ? mimeType : 'image/png', url, hasSignedInToday, jsonFilePath, logInfo)
+            }
+            return
+          } catch (error) {
+            if (disposed) return
+            logger.warn('今日运势生成失败', error)
+            if (settlementFailed) return '签到结算失败，请稍后重试'
+            if (attempt >= retries) return '今日运势生成失败，请稍后重试'
           }
         }
-        // 如果达到最大重试次数或未启用重试，则发送错误消息
-        delete retryCounts[session.userId] // 清理重试次数
-        return "渲染失败 " + e.message + '\n' + e.stack
-
       } finally {
-        if (page && !page.isClosed()) {
-          page.close()
-        }
-        // 仅在成功或达到最大重试后清理
-        if (!config.retryexecute || retryCounts[session.userId] >= config.maxretrytimes) {
-          delete retryCounts[session.userId]
+        if (!disposed && config.recallCheckin_HintText) {
+          for (const id of hints) await session.bot.deleteMessage(session.channelId, id).catch(error => logger.warn(error))
         }
       }
-
     })
 }

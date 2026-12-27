@@ -28,7 +28,7 @@ declare module 'koishi' {
 
 // Keep the new range above both legacy unsigned IDs and configured 5–14 digit logins.
 // Decimal strings avoid driver-specific integer widths. Only JSON uses numbers.
-const ID_BASE = 100_000_000_000_000
+export const ID_BASE = 100_000_000_000_000
 
 export function registerIdentityTables(ctx: Context) {
   registerLegacyTables(ctx)

@@ -29,13 +29,14 @@ export async function renderFortuneCardImage(
   backgroundBuffer: Buffer,
   backgroundMimeType: string,
   logInfo: (...args: any[]) => void,
+  now: Date,
 ): Promise<Buffer> {
   if (!ctx.puppeteer) {
     throw new Error('puppeteer service not available')
   }
 
   const backgroundDataUrl = bufferToDataUrl(backgroundBuffer, backgroundMimeType)
-  const html = await generateFortuneHTML(ctx, session, config, dJson, backgroundDataUrl, logInfo)
+  const html = await generateFortuneHTML(ctx, session, config, dJson, backgroundDataUrl, logInfo, now)
 
   const page = await ctx.puppeteer.page()
   try {

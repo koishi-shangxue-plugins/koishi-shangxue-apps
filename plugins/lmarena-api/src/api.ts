@@ -19,6 +19,7 @@ export interface ImageApiOptions {
   imagesNumber: number
   agnesMode: boolean
   timeoutMs: number
+  signal: AbortSignal
   log: AppLogger
 }
 
@@ -60,27 +61,28 @@ export async function callImageApi(ctx: Context, files: ImageFile[], prompt: str
     }
     if (!useMultipart) headers["Content-Type"] = "application/json"
 
-    const response = await fetchWithTimeout(ctx, resolvedUrl, {
+    return await fetchWithTimeout(ctx, resolvedUrl, {
       method: "POST",
       headers,
       body,
-    }, options.timeoutMs)
-
-    if (options.log.enabled) {
-      const responseContentType = response.headers.get("content-type") || ""
-      if (responseContentType.includes("application/json")) {
-        try {
-          options.log.info("API响应:", sanitizeApiResponse(await response.clone().json()))
-        } catch {}
+    }, options.timeoutMs, options.signal, async (response, signal) => {
+      if (options.log.enabled) {
+        const responseContentType = response.headers.get("content-type") || ""
+        if (responseContentType.includes("application/json")) {
+          try {
+            options.log.info("API响应:", sanitizeApiResponse(await response.clone().json()))
+          } catch {}
+        }
       }
-    }
 
-    if (!response.ok) {
-      throw new Error(await parseErrorMessage(response))
-    }
+      if (!response.ok) {
+        throw new Error(await parseErrorMessage(response))
+      }
 
-    return await parseImageResponse(ctx, response, options.log, options.timeoutMs)
+      return await parseImageResponse(ctx, response, options.log, options.timeoutMs, signal)
+    })
   } catch (error) {
+    if (error instanceof Error && error.name === "AbortError") throw error
     const errorMsg = error instanceof Error ? error.message : String(error)
     options.log.error(`API request failed: ${errorMsg}`, error)
     if (errorMsg !== "openai_error") throw new Error(errorMsg)
@@ -266,7 +268,7 @@ function toDataUri(file: ImageFile): string {
   return `data:${file.mime};base64,${Buffer.from(file.data).toString("base64")}`
 }
 
-async function parseImageResponse(ctx: Context, response: Response, log: AppLogger, timeoutMs: number): Promise<string[] | string | null> {
+async function parseImageResponse(ctx: Context, response: Response, log: AppLogger, timeoutMs: number, signal: AbortSignal): Promise<string[] | string | null> {
   const contentType = response.headers.get("content-type") || ""
 
   if (contentType.includes("text/html")) {
@@ -281,7 +283,7 @@ async function parseImageResponse(ctx: Context, response: Response, log: AppLogg
         if (!rawItem) continue
         if (typeof rawItem === "string") {
           if (/^https?:\/\//i.test(rawItem) || rawItem.startsWith("data:")) {
-            images.push(await toUrlDataUrl(ctx, rawItem, log, timeoutMs))
+            images.push(await toUrlDataUrl(ctx, rawItem, log, timeoutMs, signal))
           } else {
             images.push(toDataUrl(rawItem, "image/png"))
           }
@@ -298,7 +300,7 @@ async function parseImageResponse(ctx: Context, response: Response, log: AppLogg
           images.push(toDataUrl(item.image, mime))
           continue
         }
-        if (item.url) images.push(await toUrlDataUrl(ctx, item.url, log, timeoutMs))
+        if (item.url) images.push(await toUrlDataUrl(ctx, item.url, log, timeoutMs, signal))
       }
 
       if (images.length > 0) {
@@ -322,12 +324,12 @@ function toDataUrl(source: string, mime: string): string {
 }
 
 // 若服务端返回公网 URL，下载后转成 data URL，插件只发送 Base64 图片
-async function toUrlDataUrl(ctx: Context, source: string, log: AppLogger, timeoutMs: number): Promise<string> {
+async function toUrlDataUrl(ctx: Context, source: string, log: AppLogger, timeoutMs: number, signal: AbortSignal): Promise<string> {
   if (source.startsWith("data:")) return source
   if (!/^https?:\/\//i.test(source)) return source
 
   log.info("转换HTTP URL为Data URL")
-  const file = await downloadFileWithTimeout(ctx, source, timeoutMs)
+  const file = await downloadFileWithTimeout(ctx, source, timeoutMs, signal)
   const mime = file.mime
   return `data:${mime};base64,${Buffer.from(file.data).toString("base64")}`
 }

@@ -1,12 +1,10 @@
 import { Context, h, Schema, Universal } from 'koishi'
 
-// import { DynamicEventData, LiveEventData } from 'koishi-plugin-adapter-bilibili-dm'
-
-type DynamicEventData = any
-type LiveEventData = any
-
+import type { DynamicEventData, LiveEventData } from 'koishi-plugin-adapter-bilibili-dm'
 import path from 'node:path'
-import fs from 'node:fs'
+import { formatDynamicMessage, formatLiveMessage } from './format'
+import { createQueue } from './queue'
+import { matches, Subscriptions, type Destination } from './subscriptions'
 
 export const name = 'bilibili-dynamic-pusher'
 
@@ -119,350 +117,83 @@ export const Config: Schema<Config> = Schema.object({
 })
 
 export function apply(ctx: Context, config: Config) {
-  ctx.on('ready', () => {
-    ctx.logger.info('Bilibili 动态推送插件已启动')
+  const store = new Subscriptions(path.resolve(ctx.baseDir, 'data', name, 'subscriptionsv2.json'))
+  let disposed = false
+  ctx.on('dispose', () => {
+    disposed = true
+    return store.dispose()
+  })
 
-    // 数据文件路径
-    const dataFilePath = path.resolve(ctx.baseDir, 'data', name, 'subscriptionsv2.json')
-
-    // 确保目录存在
-    function ensureDataDir() {
-      const dir = path.dirname(dataFilePath)
-      if (!fs.existsSync(dir)) {
-        fs.mkdirSync(dir, { recursive: true })
-      }
+  ctx.on('ready', async () => {
+    try {
+      await store.load()
+    } catch (error) {
+      ctx.logger.error('加载订阅数据失败，保留原文件并停止推送', error)
+      return
     }
+    if (disposed) return
 
-    // 加载订阅数据
-    function loadSubscriptions(): GlobalSubscriptionData {
+    const actualPushTypes = config.pushTypes.map(type => type.match(/\(([^)]+)\)/)?.[1] ?? type)
+
+    async function sendToChannel(target: Destination, message: string, coverUrl?: string) {
+      if (disposed || !target.channelId) return false
+      const { platform, selfId, channelId } = target
       try {
-        ensureDataDir()
-        if (fs.existsSync(dataFilePath)) {
-          const data = fs.readFileSync(dataFilePath, 'utf-8')
-          return JSON.parse(data) || { subscribed: [], UPNames: {} }
-        }
-      } catch (error) {
-        ctx.logger.error('加载订阅数据失败:', error)
-      }
-      return { subscribed: [], UPNames: {} }
-    }
-
-    // 保存订阅数据
-    function saveSubscriptions(data: GlobalSubscriptionData) {
-      try {
-        ensureDataDir()
-        fs.writeFileSync(dataFilePath, JSON.stringify(data, null, 2))
-      } catch (error) {
-        ctx.logger.error('保存订阅数据失败:', error)
-      }
-    }
-
-    // 获取订阅数据
-    let globalData = loadSubscriptions()
-
-    /**
-     * 从配置的描述字符串中提取实际的动态类型
-     */
-    function extractDynamicTypes(configTypes: string[]): string[] {
-      return configTypes.map(type => {
-        const match = type.match(/\(([^)]+)\)/)
-        return match ? match[1] : type
-      })
-    }
-
-    // 获取实际的动态类型列表
-    const actualPushTypes = extractDynamicTypes(config.pushTypes)
-
-    /**
-     * 生成订阅ID
-     */
-    function generateSubscriptionId(selfId: string, channelId: string): string {
-      return `${selfId}_${channelId}`
-    }
-
-    /**
-     * 查找订阅信息
-     */
-    function findSubscription(selfId: string, channelId: string): SubscriptionInfo | undefined {
-      const id = generateSubscriptionId(selfId, channelId)
-      return globalData.subscribed.find(sub => sub.id === id)
-    }
-
-    /**
-     * 添加或更新订阅
-     */
-    function addOrUpdateSubscription(
-      selfId: string,
-      channelId: string,
-      platform: string,
-      guildId?: string
-    ): SubscriptionInfo {
-      const id = generateSubscriptionId(selfId, channelId)
-      let subscription = globalData.subscribed.find(sub => sub.id === id)
-
-      const now = Date.now()
-
-      if (subscription) {
-        subscription.updateTime = now
-      } else {
-        subscription = {
-          id,
-          selfId,
-          channelId,
-          platform,
-          guildId,
-          subscribedUids: [],
-          pushTypes: actualPushTypes.slice(),
-          createTime: now,
-          updateTime: now
-        }
-        globalData.subscribed.push(subscription)
-      }
-
-      saveSubscriptions(globalData)
-      return subscription
-    }
-
-    /**
-     * 删除订阅
-     */
-    function removeSubscription(selfId: string, channelId: string): boolean {
-      const id = generateSubscriptionId(selfId, channelId)
-      const index = globalData.subscribed.findIndex(sub => sub.id === id)
-
-      if (index !== -1) {
-        globalData.subscribed.splice(index, 1)
-        saveSubscriptions(globalData)
-        return true
-      }
-
-      return false
-    }
-
-    /**
-     * 格式化动态消息
-     */
-    function formatDynamicMessage(data: any): string {
-      const { author, content, type } = data
-      let message = ''
-
-      message += `🔔 ${author.name} ${author.action || '发布了动态'}\n`
-      message += `⏰ ${new Date(author.timestamp * 1000).toLocaleString()}\n`
-
-      switch (type) {
-        case 'DYNAMIC_TYPE_AV':
-          if (content.video) {
-            message += `🎬 ${content.video.title}\n`
-            message += `🔗 https:${content.video.url}\n`
-            if (content.video.desc && config.messageTemplate.showFullText) {
-              const desc = content.video.desc.length > config.messageTemplate.textLimit
-                ? content.video.desc.substring(0, config.messageTemplate.textLimit) + '...'
-                : content.video.desc
-              message += `📝 ${desc}\n`
-            }
-          }
-          break
-
-        case 'DYNAMIC_TYPE_DRAW':
-          message += `🖼️ 发布了图片动态\n`
-          if (content.images && content.images.length > 0) {
-            message += `📷 包含 ${content.images.length} 张图片\n`
-          }
-          break
-
-        case 'DYNAMIC_TYPE_ARTICLE':
-          if (content.article) {
-            message += `📄 ${content.article.title}\n`
-            message += `🔗 ${content.article.url}\n`
-            if (content.article.desc && config.messageTemplate.showFullText) {
-              const desc = content.article.desc.length > config.messageTemplate.textLimit
-                ? content.article.desc.substring(0, config.messageTemplate.textLimit) + '...'
-                : content.article.desc
-              message += `📝 ${desc}\n`
-            }
-          }
-          break
-
-        case 'DYNAMIC_TYPE_LIVE_RCMD':
-          if (content.live) {
-            message += `🔴 ${content.live.isLive ? '正在直播' : '直播预告'}\n`
-            message += `📺 ${content.live.title}\n`
-            message += `🔗 ${content.live.url}\n`
-          }
-          break
-
-        case 'DYNAMIC_TYPE_FORWARD':
-          message += `🔄 转发了动态\n`
-          break
-      }
-
-      // 添加文字内容
-      if (content.text && content.text.trim()) {
-        const text = config.messageTemplate.showFullText
-          ? content.text
-          : content.text.length > config.messageTemplate.textLimit
-            ? content.text.substring(0, config.messageTemplate.textLimit) + '...'
-            : content.text
-        message += `💬 ${text}\n`
-      }
-
-      return message.trim()
-    }
-
-    /**
-     * 发送消息到指定频道
-     */
-    async function sendToChannel(selfId: string, channelId: string, message: string, coverUrl?: string) {
-      try {
-        const bot = Object.values(ctx.bots).find(b => b.selfId === selfId || b.user?.id === selfId)
-
-        if (!bot || bot.status !== Universal.Status.ONLINE) {
-          ctx.logger.error(`[动态推送] 机器人离线或未找到: ${selfId}`)
+        const bot = ctx.bots.find(b => b.platform === platform && (b.selfId === selfId || b.user?.id === selfId))
+        if (bot?.status !== Universal.Status.ONLINE) {
+          ctx.logger.warn('推送机器人离线或未找到', platform, selfId)
           return false
         }
-
-        let elements: any[] = []
-
-        // 添加封面图
-        if (coverUrl && config.messageTemplate.showCover) {
-          elements.push(h.image(coverUrl))
+        const elements = [h.text(message)]
+        if (coverUrl && config.messageTemplate.showCover) elements.unshift(h.image(coverUrl))
+        const ids = channelId.startsWith('private:')
+          ? await bot.sendPrivateMessage(channelId.slice('private:'.length), elements)
+          : await bot.sendMessage(channelId, elements)
+        if (!ids?.length) {
+          ctx.logger.warn('推送未返回消息编号', channelId)
+          return false
         }
-
-        // 添加文字消息
-        elements.push(h.text(message))
-
-        const finalMessage = elements.length > 0 ? elements : message
-
-        // 判断是群聊还是私聊
-        if (!channelId.includes("private")) {
-          await bot.sendMessage(channelId, finalMessage)
-        } else {
-          const userId = channelId.replace("private:", "")
-          await bot.sendPrivateMessage(userId, finalMessage)
-        }
-
-        ctx.logger.info(`[动态推送] 成功推送到 ${channelId}`)
         return true
       } catch (error) {
-        ctx.logger.error(`[动态推送] 推送失败到 ${channelId}:`, error)
+        ctx.logger.error('推送失败', channelId, error)
         return false
       }
     }
 
-    /**
-     * 格式化直播消息
-     */
-    function formatLiveMessage(data: any): string {
-      const { user, room, type } = data
-      let message = ''
-
-      switch (type) {
-        case 'live_start':
-          message += `🔴 ${user.uname} 开始直播了！\n`
-          message += `📺 ${room.title}\n`
-          message += `🔗 ${room.jump_url}\n`
-          message += `⏰ ${new Date(data.timestamp).toLocaleString()}`
-          break
-
-        case 'live_end':
-          message += `⚫ ${user.uname} 结束了直播\n`
-          message += `📺 ${room.title}\n`
-          message += `⏰ ${new Date(data.timestamp).toLocaleString()}`
-          break
-
-        case 'live_update':
-          message += `🔄 ${user.uname} 更新了直播信息\n`
-          message += `📺 ${room.title}\n`
-          message += `🔗 ${room.jump_url}\n`
-          message += `⏰ ${new Date(data.timestamp).toLocaleString()}`
-          break
-
-        default:
-          message += `📡 ${user.uname} 的直播状态发生变化\n`
-          message += `📺 ${room.title}\n`
-          message += `🔗 ${room.jump_url}\n`
-          message += `⏰ ${new Date(data.timestamp).toLocaleString()}`
-          break
-      }
-
-      return message.trim()
+    if (config.enableAutoPush) {
+      const enqueue = createQueue(ctx, store, sendToChannel, error => ctx.logger.error('推送失败', error))
+      ctx.on('bilibili/dynamic-update', (data: DynamicEventData) => {
+        if (!actualPushTypes.includes(data.type)) return
+        const { video, article, images, live } = data.content
+        const cover = video?.cover || article?.covers?.[0] || images?.[0] || live?.cover
+        return enqueue(String(data.author.uid), formatDynamicMessage(data, config), cover, data.type)
+      })
+      ctx.on('bilibili/live-update', (data: LiveEventData) => {
+        return enqueue(String(data.user.mid), formatLiveMessage(data), data.user.face)
+      })
     }
 
-    // 监听动态更新事件
-    if (config.enableAutoPush) {
-      ctx.on('bilibili/dynamic-update' as any, async (data: DynamicEventData) => {
-        ctx.logger.info(`[动态事件] 检测到动态事件: ${data.type} - ${data.author.name} (${data.author.uid})`)
+    // 获取昵称不阻塞订阅的落盘，也不能覆盖期间发生的退订。
+    async function resolveNames(uids: string[]) {
+      const bot = ctx.bots.find(bot => bot.platform === 'bilibili')
+      if (!bot) return
+      const names: Record<string, string> = {}
+      for (const uid of uids) {
+        if (disposed) return
+        if (store.data.UPNames[uid]) continue
         try {
-          // 检查动态类型是否在推送列表中
-          if (!actualPushTypes.includes(data.type)) {
-            return
-          }
-
-          const message = formatDynamicMessage(data)
-          let coverUrl: string | undefined
-
-          // 获取封面图
-          if (data.content.video?.cover) {
-            coverUrl = data.content.video.cover
-          } else if (data.content.article?.covers?.[0]) {
-            coverUrl = data.content.article.covers[0]
-          } else if (data.content.images?.[0]) {
-            coverUrl = data.content.images[0]
-          } else if (data.content.live?.cover) {
-            coverUrl = data.content.live.cover
-          }
-
-          // 推送到所有匹配的订阅
-          for (const subscription of globalData.subscribed) {
-            // 检查动态类型是否在订阅的推送类型中
-            if (!subscription.pushTypes.includes(data.type)) {
-              continue
-            }
-
-            // 检查UP主是否在订阅列表中（如果订阅了特定UP主）
-            if (subscription.subscribedUids.length > 0 && !subscription.subscribedUids.includes(data.author.uid.toString())) {
-              continue
-            }
-
-            await sendToChannel(subscription.selfId, subscription.channelId, message, coverUrl)
-
-            // 添加延迟避免发送过快
-            await new Promise(resolve => setTimeout(resolve, 1000))
-          }
-
-        } catch (error) {
-          ctx.logger.error('[动态推送] 处理动态更新时发生错误:', error)
+          const info = await bot.internal.getUserInfo(uid)
+          if (info?.name) names[uid] = info.name
+        } catch {
+          // 昵称可在下次查询时补齐。
         }
-      })
-
-      // 监听通用直播事件
-      ctx.on('bilibili/live-update' as any, async (data: LiveEventData) => {
-        try {
-          ctx.logger.info(`[直播事件] 检测到直播事件: ${data.type} - ${data.user.uname} (${data.user.mid})`
-
-          )
-
-          const message = formatLiveMessage(data)
-          const coverUrl = data.user.face // 使用UP主头像作为封面
-
-          // 推送到所有匹配的订阅
-          for (const subscription of globalData.subscribed) {
-            // 检查UP主是否在订阅列表中
-            if (subscription.subscribedUids.length > 0 && !subscription.subscribedUids.includes(data.user.mid.toString())) {
-              continue
-            }
-
-            ctx.logger.info(`[直播推送] 推送直播通知到 ${subscription.channelId}: ${data.user.uname} - ${data.type}`)
-            await sendToChannel(subscription.selfId, subscription.channelId, message, coverUrl)
-
-            // 添加延迟避免发送过快
-            await new Promise(resolve => setTimeout(resolve, 1000))
-          }
-
-        } catch (error) {
-          ctx.logger.error('[直播推送] 处理直播事件时发生错误:', error)
-        }
-      })
+      }
+      if (!disposed && Object.keys(names).length) {
+        await store.update(next => {
+          Object.assign(next.UPNames, names)
+          return true
+        }).catch(error => ctx.logger.warn('缓存昵称失败', error))
+      }
     }
 
     // 注册命令
@@ -471,36 +202,33 @@ export function apply(ctx: Context, config: Config) {
     // 订阅UP主动态到当前频道
     ctx.command('bili-push.订阅 <uid:string>', '订阅UP主动态到当前频道')
       .action(async ({ session }, uid) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
         if (!uid) return '请提供UP主UID'
 
-        const subscription = addOrUpdateSubscription(
-          session.selfId,
-          session.channelId,
-          session.platform,
-          session.guildId
-        )
-
-        // 使用字符串存储UID避免精度问题
-        if (!subscription.subscribedUids.includes(uid)) {
-          subscription.subscribedUids.push(uid)
-
-          try {
-            const bilibiliBot = ctx.bots.find(bot => bot.platform === 'bilibili')
-            if (bilibiliBot) {
-              const userInfo = await bilibiliBot.internal.getUserInfo(uid)
-              globalData.UPNames[uid] = userInfo.name || `UP主${uid}`
-            }
-          } catch (error) {
-            // 默认名称
-            globalData.UPNames[uid] = `UP主${uid}`
+        if (!/^\d+$/.test(uid)) return 'UID格式错误，请提供纯数字的UID'
+        const { platform, selfId, channelId, guildId } = session
+        await store.update(next => {
+          const now = Date.now()
+          const current = next.subscribed.find(sub => matches(sub, session))
+          if (current) {
+            if (current.subscribedUids.includes(uid)) return false
+            current.subscribedUids.push(uid)
+            current.updateTime = now
+          } else {
+            next.subscribed.push({
+              id: JSON.stringify([platform, selfId, channelId]),
+              platform, selfId, channelId, guildId,
+              createTime: now, updateTime: now,
+              subscribedUids: [uid], pushTypes: actualPushTypes.slice(),
+            })
           }
+          return true
+        })
+        await resolveNames([uid])
+        if (disposed || !store.find(session)?.subscribedUids.includes(uid)) return
 
-          saveSubscriptions(globalData)
-        }
-
-        const displayName = globalData.UPNames[uid]
-          ? `${globalData.UPNames[uid]}（${uid}）`
+        const displayName = store.data.UPNames[uid]
+          ? `${store.data.UPNames[uid]}（${uid}）`
           : `UP主${uid}`
 
         return `已订阅UP主 ${displayName} 到当前频道`
@@ -509,68 +237,34 @@ export function apply(ctx: Context, config: Config) {
     // 取消订阅UP主动态
     ctx.command('bili-push.取消订阅 <uid:string>', '取消订阅UP主动态')
       .action(async ({ session }, uid) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
         if (!uid) return '请提供UP主UID'
 
-        const subscription = findSubscription(session.selfId, session.channelId)
-
-        if (subscription) {
-          const index = subscription.subscribedUids.indexOf(uid)
-          if (index !== -1) {
-            subscription.subscribedUids.splice(index, 1)
-
-            // 获取显示名称（如果存在）
-            const displayName = globalData.UPNames[uid]
-              ? `${globalData.UPNames[uid]}（${uid}）`
-              : uid
-
-            saveSubscriptions(globalData)
-            return `已取消订阅UP主 ${displayName} 的动态`
-          }
-        }
-
-        return '未找到该UP主的订阅'
+        const removed = await store.update(next => {
+          const current = next.subscribed.find(sub => matches(sub, session))
+          if (!current?.subscribedUids.includes(uid)) return false
+          current.subscribedUids = current.subscribedUids.filter(id => id !== uid)
+          current.updateTime = Date.now()
+          if (!current.subscribedUids.length) next.subscribed.splice(next.subscribed.indexOf(current), 1)
+          return true
+        })
+        if (!removed) return '未找到该UP主的订阅'
+        const name = store.data.UPNames[uid]
+        return '已取消订阅UP主 ' + (name ? name + '（' + uid + '）' : uid) + ' 的动态'
       })
 
     // 查看当前频道的订阅列表
     ctx.command('bili-push.查看订阅', '查看当前频道的订阅列表')
       .action(async ({ session }) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
 
-        const subscription = findSubscription(session.selfId, session.channelId)
-
-        if (!subscription || subscription.subscribedUids.length === 0) {
-          return '当前频道没有订阅任何UP主的动态'
-        }
-
-        // 查找没有名称的UID
-        const uidsWithoutNames: string[] = []
-        subscription.subscribedUids.forEach(uid => {
-          if (!globalData.UPNames[uid]) {
-            uidsWithoutNames.push(uid)
-          }
-        })
-
-        // 尝试获取缺失的用户名
-        if (uidsWithoutNames.length > 0) {
-          const bilibiliBot = ctx.bots.find(bot => bot.platform === 'bilibili')
-          if (bilibiliBot) {
-            for (const uid of uidsWithoutNames) {
-              try {
-                const userInfo = await bilibiliBot.internal.getUserInfo(uid)
-                globalData.UPNames[uid] = userInfo.name || `UP主${uid}`
-              } catch (error) {
-                // 获取失败则跳过，不存储默认名称
-              }
-            }
-            // 保存更新后的订阅信息
-            saveSubscriptions(globalData)
-          }
-        }
+        await resolveNames(store.find(session)?.subscribedUids ?? [])
+        const subscription = store.find(session)
+        if (!subscription) return '当前频道没有订阅任何UP主的动态'
 
         let result = `当前频道订阅的UP主 (${subscription.subscribedUids.length}个):\n`
         subscription.subscribedUids.forEach((uid, index) => {
-          const name = globalData.UPNames[uid] || `UP主${uid}`
+          const name = store.data.UPNames[uid] || `UP主${uid}`
           result += `${index + 1}. ${name}（${uid}）\n`
         })
 
@@ -584,9 +278,14 @@ export function apply(ctx: Context, config: Config) {
     // 删除当前频道的所有订阅
     ctx.command('bili-push.删除所有订阅', '删除当前频道的所有订阅', { authority: 4 })
       .action(async ({ session }) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
 
-        const success = removeSubscription(session.selfId, session.channelId)
+        const success = await store.update(next => {
+          const index = next.subscribed.findIndex(sub => matches(sub, session))
+          if (index < 0) return false
+          next.subscribed.splice(index, 1)
+          return true
+        })
 
         return success ? '已删除当前频道的所有订阅' : '当前频道没有任何订阅'
       })
@@ -594,11 +293,11 @@ export function apply(ctx: Context, config: Config) {
     // 测试推送功能
     ctx.command('bili-push.测试', '测试推送功能')
       .action(async ({ session }) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
 
         const testMessage = `🔔 测试推送消息\n⏰ ${new Date().toLocaleString()}\n💬 这是一条测试消息，用于验证推送功能是否正常工作。`
 
-        const success = await sendToChannel(session.selfId, session.channelId, testMessage)
+        const success = await sendToChannel(session, testMessage)
 
         return success ? '测试推送成功' : '测试推送失败，请查看日志'
       })
@@ -606,7 +305,7 @@ export function apply(ctx: Context, config: Config) {
     // 关注UP主
     ctx.command('bili-push.关注 <uid:string>', '关注指定UID的UP主')
       .action(async ({ session }, uid) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
         if (!uid) return '请提供要关注的UP主UID'
 
         // 验证UID格式
@@ -628,7 +327,7 @@ export function apply(ctx: Context, config: Config) {
             if (success) {
               return `✅ 成功关注UID为 ${uid} 的UP主`
             }
-          } catch (followError: any) {
+          } catch (followError) {
             // 检查是否是已经关注的错误
             if (followError.biliCode === 22014) {
               return `ℹ️ 已经关注，无需重复关注`
@@ -648,7 +347,7 @@ export function apply(ctx: Context, config: Config) {
     // 取消关注UP主
     ctx.command('bili-push.取消关注 <uid:string>', '取消关注指定UID的UP主')
       .action(async ({ session }, uid) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
         if (!uid) return '请提供要取消关注的UP主UID'
 
         // 验证UID格式
@@ -671,7 +370,7 @@ export function apply(ctx: Context, config: Config) {
               // 获取用户信息以显示用户名
               return `✅ 成功取消关注UID为 ${uid} 的UP主`
             }
-          } catch (unfollowError: any) {
+          } catch (unfollowError) {
             if (unfollowError.biliCode === 22015 || unfollowError.message.includes('未关注')) {
               return `ℹ️ 未关注该用户，无需取消关注`
             }
@@ -690,7 +389,7 @@ export function apply(ctx: Context, config: Config) {
     // 查看直播监听状态
     ctx.command('bili-push.监听状态', '查看动态和直播监听状态')
       .action(async ({ session }) => {
-        if (!session) return '无法获取会话信息'
+        if (!session?.channelId) return '无法获取会话信息'
 
         try {
           const bilibiliBot = ctx.bots.find(bot => bot.platform === 'bilibili')
@@ -718,8 +417,8 @@ export function apply(ctx: Context, config: Config) {
           }
 
           // 订阅统计
-          const totalSubs = globalData.subscribed.length
-          const totalUids = globalData.subscribed.reduce((sum, sub) => sum + sub.subscribedUids.length, 0)
+          const totalSubs = store.data.subscribed.length
+          const totalUids = store.data.subscribed.reduce((sum, sub) => sum + sub.subscribedUids.length, 0)
           result += `\n📋 订阅统计:\n`
           result += `  总订阅数: ${totalSubs}\n`
           result += `  总UP主数: ${totalUids}\n`
@@ -732,6 +431,6 @@ export function apply(ctx: Context, config: Config) {
         }
       })
 
-    ctx.logger.info(`[动态推送] 插件初始化完成，已加载 ${globalData.subscribed.length} 个订阅`)
+    ctx.logger.info(`[动态推送] 插件初始化完成，已加载 ${store.data.subscribed.length} 个订阅`)
   })
 }

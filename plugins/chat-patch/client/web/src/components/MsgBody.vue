@@ -349,7 +349,6 @@ import { MsgBodyFuns as ViewFuns } from '../function/model/msg-body'
 import { onMounted, nextTick, provide, inject, useTemplateRef, ref, computed, toRaw } from 'vue'
 import { Connector } from '../function/connect'
 import ForwardCard from './ForwardCard.vue'
-import { parseSatoriMarkup } from '../function/satori-model'
 import { useSettingsStore } from '../state/settings'
 import { Logger, LogType } from '../function/base'
 import { StringifyOptions } from 'querystring'
@@ -369,7 +368,7 @@ import {
     getTimeConfig,
     getTrueLang,
     getViewTime } from '../function/utils/systemUtil'
-import { linkView } from '../function/utils/linkViewUtil'
+import { useMessageText } from './useMessageText'
 import { MenuEventData } from '../function/elements/information'
 import { backend } from '../runtime/backend'
 import { i18n } from '../main'
@@ -386,7 +385,7 @@ const settingsStore = useSettingsStore()
 import Emoji from '../function/model/emoji'
 import EmojiFace from './EmojiFace.vue'
 import { Img } from '../function/model/img'
-import { dbGetImage, hashUrl } from '../function/utils/localHistoryUtil'
+import { useMessageImages } from './useMessageImages'
 import JsonSegComp from './msg-component/JsonSegComp.vue'
 import XmlSegComp from './msg-component/XmlSegComp.vue'
 import VoiceMsg from './VoiceMsg.vue'
@@ -479,15 +478,13 @@ const isMe = computed(() => {
 })
 const isDev = import.meta.env.DEV
 const msgBodyClass = ref('message-body')
-const linkViewStyle = ref('')
-const pageViewInfo = ref(undefined as { [key: string]: any } | undefined)
-const gotLink = ref(false)
+const { linkViewStyle, pageViewInfo, textIndex, parseText, linkViewPicFin, linkViewPicErr } = useMessageText(data, type)
 const senderInfo = computed(() => chatStore.membersById.get(String(data.sender?.user_id)))
 const trueLang = getTrueLang()
-const textIndex = ref({} as { [key: string]: number })
-const resolvedImages = ref({} as Record<string, string>)
-const manualImageLoads = ref({} as Record<string, boolean>)
-const pendingImageLoads = ref({} as Record<string, boolean>)
+const {
+    loadCachedImages, getImageUrl, getImgSrc, getMediaSrc, getImageKey,
+    imageLoading, shouldShowImagePlaceholder, loadImage,
+} = useMessageImages(props)
 
 //#endregion
 
@@ -510,70 +507,6 @@ function getUserById(id: number): IUser | undefined {
 //#endregion
 
 //#region == 方法函数 ================================================================
-
-async function loadCachedImages() {
-    const selfId = authStore.loginInfo?.uin
-    if (!selfId) return
-    for (const seg of data.message) {
-        const url = getImageUrl(seg)
-        if (seg.type !== 'image' || !url) continue
-        await loadCachedImage(url)
-    }
-}
-
-function getImageUrl(item: { url?: string; file?: string }): string {
-    return String(item?.url || item?.file || '')
-}
-
-async function loadCachedImage(url: string) {
-    if (resolvedImages.value[url]) return resolvedImages.value[url]
-
-    const selfId = authStore.loginInfo?.uin
-    if (!selfId || !url) return undefined
-
-    const urlHash = await hashUrl(url)
-    const cached = await dbGetImage(selfId, urlHash)
-    if (cached) {
-        resolvedImages.value[url] =
-            `data:${cached.mimeType};base64,${cached.data}`
-        return resolvedImages.value[url]
-    }
-
-    return undefined
-}
-
-function getImgSrc(url: string): string {
-    if (!url) return ''
-    if (url.startsWith('base64://')) {
-        return `data:image/png;base64,${url.slice(9)}`
-    }
-    if (url.startsWith('/chat-patch/api/media')) return url
-    const localUrl = getLocalMediaUrl(url)
-    if (localUrl !== url) return localUrl
-    return resolvedImages.value[url] ?? backend.proxyUrl(url)
-}
-
-function getMediaSrc(url: string): string {
-    if (!url) return ''
-    if (url.startsWith('/chat-patch/api/media')) return url
-    const localUrl = getLocalMediaUrl(url)
-    return localUrl !== url ? localUrl : backend.proxyUrl(url)
-}
-
-function getImageKey(index: number, url: string) {
-    return `${data.message_id}-${index}-${url}`
-}
-
-function imageLoading(key: string) {
-    return pendingImageLoads.value[key] === true
-}
-
-function shouldShowImagePlaceholder(item: { type: string, url?: string, file?: string }, index: number) {
-    if (item.type !== 'image') return false
-    if (settingsStore.sysConfig.opt_no_auto_load_image !== true) return false
-
-    return manualImageLoads.value[getImageKey(index, getImageUrl(item))] !== true
-}
 
 function getAtClass(who: number | string) {
     let back = 'msg-at'
@@ -676,23 +609,6 @@ function buildMessageImageList(): Img | undefined {
     return Img.fromList([...new Set(urls)])
 }
 
-async function loadImage(item: { url?: string; file?: string }, index: number, _event?: MouseEvent) {
-    if (props.selecting) return
-    const url = getImageUrl(item)
-    const key = getImageKey(index, url)
-    if (manualImageLoads.value[key] || pendingImageLoads.value[key]) return
-
-    pendingImageLoads.value[key] = true
-    try {
-        if (data._from_local_db) {
-            await loadCachedImage(url)
-        }
-        manualImageLoads.value[key] = true
-    } finally {
-        pendingImageLoads.value[key] = false
-    }
-}
-
 function preImgClick(img?: string) {
     if (img && viewerRef?.value) {
         viewerRef.value.open(new Img(img))
@@ -740,161 +656,6 @@ function imgLoadFail(event: Event) {
     parent.innerText = `【${$t('图片加载失败')}】`
 }
 
-async function parseText(index: number) {
-
-    let text = data.message[index].text
-
-    const logger = new Logger()
-    if (/(?:<(?:\/?)(?:p|br|i18n|a|text|sharp)(?:\s|\/|>))/i.test(text)) {
-        text = renderSatoriMarkupText(text)
-    } else {
-        text = ViewFuns.parseText(text)
-    }
-    const filtedText = text.replace(/(.)(\1{10,})/g, '$1<span style="opacity:0.7;margin-right:10px;">...</span>')
-    if(filtedText != text) {
-        const style = 'display:block;margin-top:10px;opacity:0.7;cursor:pointer;'
-        text = filtedText + '<a style="' + style +'" data-raw="' + text + '" onclick="this.parentNode.innerText = this.dataset.raw;return false;">' + $t('显示原始消息') + '</a>'
-    }
-
-    if(type == 'body') {
-        textIndex.value[index] = text
-        return
-    }
-
-    const reg = /(http|https):\/\/[\w\-_]+(\.[\w\-_]+)+([\w\-.,@?^=%&:/~+#]*[\w\-@?^=%&/~+#])?/gi
-    text = text.replaceAll(reg, '<a href="" data-link="$&" onclick="return false">$&</a>')
-    const linkList = text.match(reg)
-    if (linkList !== null && !gotLink.value) {
-        queueMicrotask(async() => {
-            gotLink.value = true
-            const fistLink = linkList[0]
-            let protocol = ''
-            let domain = ''
-            try {
-                protocol = new URL(fistLink).protocol + '//'
-                domain = new URL(fistLink).hostname
-            } catch (ignore) {
-                // ignore
-            }
-            sendStatEvent('link_view', { domain: domain })
-
-            let linkData = null as any
-            let finaLink = fistLink
-            try {
-                finaLink = await backend.call('Onebot', 'sys:getFinalRedirectUrl', true, fistLink)
-                if(!finaLink) {
-                    finaLink = fistLink
-                }
-            } catch(_) { /**/ }
-            const showLinkList = {
-                bilibili: ['bilibili.com', 'b23.tv', 'bili2233.cn', 'acg.tv'],
-                music163: ['music.163.com', '163cn.tv'],
-            }
-            for (const key in showLinkList) {
-                if (showLinkList[key].some((item: string) => finaLink.includes(item))) {
-                    linkData = await linkView[key](finaLink)
-                }
-            }
-            if(!linkData) {
-                if (!backend.isWeb()) {
-                    let html = await backend.call('Onebot', 'sys:getHtml', true, finaLink)
-                    if(html) {
-                        const headEnd = html.indexOf('</head>')
-                        html = html.slice(0, headEnd)
-                        const ogRegex = /<meta\s+property="og:([^"]+)"\s+content="([^"]+)"\s*\/?>/g
-                        const ogTags = {} as {[key: string]: string}
-                        let match: string[] | null
-                        while ((match = ogRegex.exec(html)) !== null) {
-                            ogTags[`og:${match[1]}`] = match[2]
-                        }
-                        linkData = ogTags
-                    }
-                } else {
-                    const response = await fetch(`${import.meta.env.VITE_APP_LINK_VIEW}/${encodeURIComponent(fistLink)}`)
-                    if(response.ok) {
-                        const res = await response.json()
-                        if (res.status === undefined && Object.keys(res).length > 0) {
-                            linkData = res
-                        }
-                    }
-                }
-            }
-
-            logger.add(LogType.DEBUG, 'Link View: ', linkData)
-            if(linkData) {
-                loadLinkPreview(protocol + domain, linkData)
-            }
-        })
-    }
-    textIndex.value[index] = text
-}
-
-function loadLinkPreview(domain: string, res: any) {
-    const logger = new Logger()
-    logger.debug('获取链接预览成功: ' + res['og:title'])
-    if(res != undefined) {
-        if (res.type == undefined) {
-            if(Object.keys(res).length > 0) {
-                let imgUrl = res['og:image']
-                if (imgUrl && !imgUrl.startsWith('http') && !imgUrl.startsWith('www')) {
-                    imgUrl = new URL(imgUrl.startsWith('/') ? imgUrl : '/' + imgUrl, domain).toString()
-                }
-                const pageData = {
-                    site: res['og:site_name'] === undefined ? '' : res['og:site_name'],
-                    title: res['og:title'] === undefined ? '' : res['og:title'],
-                    desc: res['og:description'] === undefined ? '' : res['og:description'],
-                    img: imgUrl,
-                    link: res['og:url'],
-                }
-                pageViewInfo.value = pageData
-            }
-        } else {
-            pageViewInfo.value = res
-        }
-    }
-}
-
-function escapeHtmlText(value: string): string {
-    return value
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
-}
-
-function renderSatoriMarkupText(source: string): string {
-    return parseSatoriMarkup(source).map((segment) => {
-        if (segment.type === 'i18n') {
-            const path = String(segment.path || '[i18n]')
-            const params = typeof segment.params === 'object' && segment.params !== null
-                ? segment.params as Record<string, unknown>
-                : {}
-            return escapeHtmlText($t(path, params))
-        }
-        if (segment.type === 'text') {
-            return escapeHtmlText(String(segment.text)).replace(/\n/g, '<br>')
-        }
-        return escapeHtmlText(String(segment.text || segment.path || ''))
-    }).join('')
-}
-
-function linkViewPicFin() {
-    const img = document.getElementById(
-        data.message_id + '-linkview-img',
-    ) as HTMLImageElement
-    if (img !== null) {
-        const w = img.naturalWidth
-        const h = img.naturalHeight
-        if (w > h) {
-            linkViewStyle.value = 'large'
-        }
-    }
-}
-function linkViewPicErr() {
-    if(pageViewInfo.value)
-        pageViewInfo.value.img = undefined
-}
 
 function hiddenUserInfo() {
     if (chatStore.chatInfo.info.now_member_info !== undefined) {
@@ -1177,166 +938,4 @@ onMounted(() => {
 
 //#endregion
 </script>
-<style>
-    .message.revoke {
-        display: flex;
-        opacity: 1;
-        border: 2px solid var(--color-red);
-        border-radius: 7px;
-        background: rgba(255, 80, 80, 0.08);
-    }
-    .revoked-tag {
-        color: var(--color-red);
-        font-size: 0.75rem;
-        margin-left: 6px;
-    }
-    .dev-local-tag {
-        display: inline-block;
-        padding: 1px 7px !important;
-        background: var(--color-card) !important;
-        color: var(--color-font-2) !important;
-    }
-    .emoji-like {
-        flex-direction: row;
-        display: flex;
-        width: 100%;
-    }
-    .emoji-like-body {
-        display: flex;
-        flex-direction: row;
-        flex-wrap: wrap;
-        max-width: 30%;
-        margin-left: 50px;
-        margin-top: 10px;
-    }
-    .emoji-like-body div {
-        background: var(--color-card-1);
-        border-radius: 7px;
-        margin-right: 5px;
-        padding: 5px 15px;
-        margin-bottom: 5px;
-    }
-    .emoji-like-body img {
-        width: 15px;
-        height: 15px;
-    }
-    .emoji-like-body span {
-        color: var(--color-font-2);
-        margin-left: 10px;
-        font-size: 0.8rem;
-    }
-    .emoji-like-body .emoji {
-        width: 20px;
-        height: 20px;
-        font-size: 1rem;
-        margin: 0;
-    }
-    .emoji-like-body div.me-send{
-        background-color: var(--color-main);
-    }
-    .emoji-like-body div.me-send:hover {
-        background: var(--color-font);
-    }
-    .emoji-like-body > div.me-send span {
-        color: var(--color-font-r);
-    }
-
-    @media (min-width: 992px) {
-        .emoji-like.me {
-            flex-direction: row-reverse;
-        }
-        .emoji-like.me > div.emoji-like-body {
-            flex-direction: row-reverse;
-            margin-right: -5px;
-        }
-    }
-
-    .link-view-bilibili {
-        flex-direction: column;
-        cursor: pointer;
-        width: 100%;
-    }
-    .link-view-bilibili > div.user {
-        display: flex;
-        align-items: center;
-        margin-bottom: 10px;
-    }
-    .link-view-bilibili > div.user > img {
-        width: 20px;
-        border-radius: 100%;
-        border: 2px solid transparent;
-        outline: 2px solid var(--color-card);
-    }
-    .link-view-bilibili > div.user > span {
-        flex: 1;
-        margin-left: 10px;
-        margin-right: 40px;
-    }
-    .link-view-bilibili > div.user > a {
-        color: var(--color-font-2);
-        font-size: 0.8rem;
-    }
-    .link-view-bilibili > img {
-        margin-bottom: 10px;
-        max-width: 100% !important;
-        max-height: 30vh !important;
-        width: fit-content;
-        object-fit: contain;
-    }
-    .link-view-bilibili > a {
-        color: var(--color-font-2) !important;
-        font-size: 0.8rem;
-        max-height: 4rem;
-        overflow-y: scroll;
-    }
-    .link-view-bilibili > a::-webkit-scrollbar {
-        background: transparent;
-    }
-    .link-view-bilibili > div.data {
-        display: flex;
-        flex-direction: row;
-        align-items: center;
-        font-size: 0.8rem;
-        margin-top: 10px;
-        justify-content: space-around;
-        opacity: 0.7;
-    }
-
-    .link-view-music163 {
-        width: calc(100% + 60px);
-        margin-right: -60px;
-        display: flex;
-    }
-    .link-view-music163 div {
-        display: flex;
-        flex-direction: column;
-        flex: 1;
-    }
-    .link-view-music163 img {
-        width: 60px;
-        height: 60px;
-        border-radius: 7px;
-        margin-left: 20px;
-    }
-    .link-view-music163 a {
-        text-wrap: nowrap;
-        font-weight: bold;
-        margin: 0;
-    }
-    .link-view-music163 span {
-        text-wrap: nowrap;
-        font-size: 0.8rem;
-        opacity: 0.7;
-    }
-    .link-view-music163 svg {
-        --size: 20px;
-        color: #545454;
-        width: var(--size);
-        height: var(--size);
-        padding: calc(calc(60px - var(--size)) / 2);
-        transform: translateX(-100%);
-    }
-    .link-view-music163 svg.light {
-        color: #e5e5e5;
-    }
-</style>
+<style src="./MsgBody.css"></style>

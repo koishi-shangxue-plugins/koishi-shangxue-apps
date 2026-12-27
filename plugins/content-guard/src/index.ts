@@ -1,5 +1,5 @@
 import type { Context } from 'koishi';
-import * as fs from 'node:fs';
+import { createMatcher, type Matcher } from './vocabulary';
 import * as path from 'node:path';
 import { Schema, Logger, h } from 'koishi';
 export const reusable = true; // 声明此插件可重用
@@ -129,54 +129,51 @@ export function apply(ctx: Context, config: PluginConfig) {
     }
   }
 
-  async function loadVocabulary() {
-    if (!config.Audit_Vocabulary_txt) return [];
-
-    const vocabPath = path.join(__dirname, '../Vocabulary');
-    const files = fs.readdirSync(vocabPath);
-    let vocabulary = [];
-
-    for (const file of files) {
-      const filePath = path.join(vocabPath, file);
-      const data = fs.readFileSync(filePath, 'utf8');
-      const words = data.split('\n').map(word => word.trim()).filter(word => word);
-      vocabulary.push(...words);
-    }
-
-    return vocabulary;
+  const controller = new AbortController();
+  const { signal } = controller;
+  let loading: Promise<Matcher> | undefined;
+  function loadVocabulary() {
+    if (!config.Audit_Vocabulary_txt) return () => [];
+    return loading ??= createMatcher(path.join(__dirname, '../Vocabulary'), signal).catch(error => {
+      if (signal.aborted) return () => [];
+      loading = undefined;
+      throw error;
+    });
   }
+  ctx.on('dispose', () => {
+    controller.abort();
+    loading = undefined;
+  });
 
   // 转义正则表达式特殊字符的辅助函数
-  function escapeRegExp(string) {
+  function escapeRegExp(string: string) {
     return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); // $& 表示整个匹配的字符串
   }
 
-  async function auditText(text, vocabulary, whitelist, blacklist, auditConfig) {
+  function auditText(text: string, vocabulary: Matcher, auditConfig: PluginConfig['Audit_Configuration'][number]) {
     const lowerText = text.toLowerCase();
 
     // 检查白名单（仅在白名单功能开启时）
-    const matchedWhitelist = [];
+    const matchedWhitelist: string[] = [];
     if (auditConfig.Audit_value_whitelist !== '1') {
-      for (const wordObj of whitelist) {
-        if (lowerText.includes(wordObj.input.toLowerCase())) {
+      for (const wordObj of config.Whitelist_input) {
+        if (wordObj.input && lowerText.includes(wordObj.input.toLowerCase())) {
           matchedWhitelist.push(wordObj.input);
         }
       }
     }
 
     // 检查黑名单 (包括词库和自定义黑名单)
-    const matchedBlacklist = [];
-    const matchedBlacklistTips = {}; // 用于存储匹配到的黑名单词汇及其对应的提示
+    const matchedBlacklist: string[] = [];
+    const matchedBlacklistTips: Record<string, string> = Object.create(null); // 用于存储匹配到的黑名单词汇及其对应的提示
 
-    for (const word of vocabulary) {
-      if (lowerText.includes(word.toLowerCase())) {
-        matchedBlacklist.push(word);
-        matchedBlacklistTips[word] = "输入文本违规，不予调用。"; // 默认提示
-      }
+    for (const word of vocabulary(lowerText)) {
+      matchedBlacklist.push(word);
+      matchedBlacklistTips[word] = "输入文本违规，不予调用。";
     }
 
-    for (const wordObj of blacklist) {
-      if (lowerText.includes(wordObj.input.toLowerCase())) {
+    for (const wordObj of config.Blacklist_input) {
+      if (wordObj.input && lowerText.includes(wordObj.input.toLowerCase())) {
         matchedBlacklist.push(wordObj.input);
         matchedBlacklistTips[wordObj.input] = wordObj.texttip; // 使用自定义提示
       }
@@ -192,37 +189,13 @@ export function apply(ctx: Context, config: PluginConfig) {
       } else if (auditConfig.Audit_value_blacklist === '3') {
         logInfo(`匹配到黑名单词汇: ${matchedBlacklist.join(', ')}，替换为 ${config.replace_text} 后通过`);
 
-        let modifiedText = text;
-
-        // 构建正则表达式, 优先匹配更长的词, 并且先处理白名单
-        const sortedBlacklist = matchedBlacklist.sort((a, b) => b.length - a.length);
-
-        // 如果白名单功能开启，先排除白名单中的词
-        if (auditConfig.Audit_value_whitelist !== '1') {
-          const sortedWhitelist = matchedWhitelist.sort((a, b) => b.length - a.length);
-
-          // 先将白名单中的词替换成一个唯一的临时占位符
-          for (const whiteWord of sortedWhitelist) {
-            const whiteWordRegex = new RegExp(escapeRegExp(whiteWord), 'gi');
-            modifiedText = modifiedText.replace(whiteWordRegex, (match) => {
-              return `__WHITELIST_PLACEHOLDER_${whiteWord}__`;
-            });
-          }
-        }
-
-        // 然后替换黑名单中的词
-        const blacklistPattern = sortedBlacklist.map(escapeRegExp).join('|');
-        modifiedText = modifiedText.replace(
-          new RegExp(`(${blacklistPattern})`, 'gi'),
-          (match) => config.replace_text
-        );
-
-        // 最后将临时占位符替换回白名单的词
-        if (auditConfig.Audit_value_whitelist !== '1') {
-          modifiedText = modifiedText.replace(/__WHITELIST_PLACEHOLDER_(.*?)__/g, (match, word) => {
-            return word;
-          });
-        }
+        const pattern = (words: string[]) => words.sort((a, b) => b.length - a.length).map(escapeRegExp).join('|');
+        const black = new RegExp(pattern(matchedBlacklist), 'gi');
+        // 按白名单切分，保留命中片段的大小写，避免占位符被二次替换。
+        const parts = matchedWhitelist.length
+          ? text.split(new RegExp('(' + pattern(matchedWhitelist) + ')', 'gi'))
+          : [text];
+        const modifiedText = parts.map((part, index) => index % 2 ? part : part.replace(black, () => config.replace_text)).join('');
         logInfo("modifiedText:", modifiedText)
         return { result: true, modifiedText };
       }
@@ -231,10 +204,8 @@ export function apply(ctx: Context, config: PluginConfig) {
     return { result: true }; // 通过
   }
 
-
-
-
   ctx.middleware(async (session, next) => {
+    if (signal.aborted) return;
     if (!config.Audit) {
       return next(); // 如果审核功能未开启，直接通过消息
     }
@@ -244,13 +215,12 @@ export function apply(ctx: Context, config: PluginConfig) {
       logInfo("用户 at 了其他人，不处理本次输入");
       return next();
     }
-    let originalContent = session.content; // 存储原始的 session.content
-    let inputContent = session.stripped.content.trim();
-    const [command, ...args] = inputContent.split(/\s+/); // 分割指令和参数
+    const inputContent = session.stripped.content.trim();
+    const [command] = inputContent.split(/\s+/); // 分割指令和参数
     const lowerCommand = command.toLowerCase();
-    const prefixes = session.app.koishi.config.prefix || ctx.root.options.prefix || [];
+    const prefix = session.app.koishi?.config?.prefix ?? ctx.root.options.prefix ?? [];
+    const prefixes = Array.isArray(prefix) ? prefix : [prefix];
     const isDirectMessage = session.isDirect;
-
 
     // 处理 @ 机器人的情况
     if (session.stripped.hasAt && session.stripped.atSelf) {
@@ -260,20 +230,18 @@ export function apply(ctx: Context, config: PluginConfig) {
         logInfo(`用户输入内容为\n${anothercontent}`);
 
         const vocabulary = await loadVocabulary();
-        const whitelist = config.Whitelist_input;
-        const blacklist = config.Blacklist_input;
-
-        const auditResult = await auditText(anothercontent, vocabulary, whitelist, blacklist, atConfig);
+        if (signal.aborted) return;
+        const auditResult = auditText(anothercontent, vocabulary, atConfig);
 
         if (auditResult.result) {
-          if (auditResult.modifiedText) {
+          if (auditResult.modifiedText !== undefined) {
             session.content = auditResult.modifiedText; // 更新会话内容为审核后的文本
           }
           if (config.Return_Audit_Result_true) {
             await session.send(h.text('审核通过'));
           }
           logInfo(`审核通过`);
-          //return next(); // 通过消息，允许处理  // 注释掉这里的 return
+
         } else {
           if (config.Return_Audit_Result_false && auditResult.texttip) {
             await session.send(h.text(auditResult.texttip));
@@ -283,8 +251,6 @@ export function apply(ctx: Context, config: PluginConfig) {
         }
       }
     }
-
-
 
     // 遍历配置，查找匹配的指令
     for (const commandConfig of config.Audit_Configuration) {
@@ -300,13 +266,11 @@ export function apply(ctx: Context, config: PluginConfig) {
         logInfo(`用户输入内容为\n${anothercontent}`);
 
         const vocabulary = await loadVocabulary();
-        const whitelist = config.Whitelist_input;
-        const blacklist = config.Blacklist_input;
-
-        const auditResult = await auditText(anothercontent, vocabulary, whitelist, blacklist, commandConfig);
+        if (signal.aborted) return;
+        const auditResult = auditText(anothercontent, vocabulary, commandConfig);
 
         if (auditResult.result) {
-          if (auditResult.modifiedText) {
+          if (auditResult.modifiedText !== undefined) {
             // 直接使用审核后的文本
             session.content = `${auditResult.modifiedText}`;
             logInfo(`auditResult.modifiedText: ${auditResult.modifiedText}`);
@@ -316,7 +280,7 @@ export function apply(ctx: Context, config: PluginConfig) {
             await session.send(h.text('审核通过'));
           }
           logInfo(`审核通过`);
-          //return next(); // 通过消息，允许处理  // 注释掉这里的 return
+
         } else {
           if (config.Return_Audit_Result_false && auditResult.texttip) {
             await session.send(h.text(auditResult.texttip));
@@ -327,12 +291,6 @@ export function apply(ctx: Context, config: PluginConfig) {
       }
     }
 
-    // 在所有审核逻辑之后，调用 next()
-    if (session.content !== originalContent) { // 只有session.content被修改过，才继续
-      return next();
-    } else {
-      return next(); // 如果没有修改，也继续
-    }
-
+    if (!signal.aborted) return next();
   }, true);
 }

@@ -1,8 +1,11 @@
 import { promises as fs } from 'node:fs';
 import * as path from 'node:path';
 import * as url from 'node:url';
-import { Context, Schema, h } from 'koishi';
+import { Context, Schema } from 'koishi';
 import type {} from '@koishijs/plugin-server';
+import { randomUUID } from 'node:crypto';
+import { createRegistry } from './registry';
+import { Requests } from './requests';
 
 export const inject = {
   required: ["server"]
@@ -83,6 +86,7 @@ export const Config = Schema.intersect([
     responsetimeout: Schema.number().default(25).min(10).description("请求数据的超时时间（秒）"),
     retryDelay: Schema.number().default(1).min(0.1).description("请求失败时的重试间隔（秒）"),
     maxRetries: Schema.number().default(3).min(1).description("最大重试次数"),
+    detailConcurrency: Schema.number().default(8).min(1).max(16).step(1).description("同时请求的 NPM 包详情数量"),
   }).description("爬取设置"),
 
   Schema.object({
@@ -118,519 +122,57 @@ export async function apply(ctx: Context, config: Config) {
     }
   };
 
-  // 获取包的短名称
-  function getPackageShortname(name: string) {
-    if (name.startsWith('@koishijs/')) {
-      return name.replace('@koishijs/plugin-', '')
-    } else if (name.startsWith('@')) {
-      const [scope, pkgName] = name.split('/')
-      return `${scope}/${pkgName.replace('koishi-plugin-', '')}`
-    } else {
-      return name.replace('koishi-plugin-', '')
-    }
-  }
+  const requests = new Requests(ctx, config.responsetimeout * 1000);
+  const progress = ctx.logger('storeluna-updating');
+  const fetchKoishiPlugins = createRegistry(config, requests, {
+    debug: loggerinfo,
+    info: message => progress.info(message),
+    error: (message, error) => ctx.logger.error(message, error),
+  });
 
-  // 验证包是否为官方包
-  function isVerifiedPackage(name: string) {
-    return name.startsWith('@koishijs/')
-  }
-
-  // 使用 ctx.http.get 的重试函数, 包含详细错误日志和自定义重试间隔
-  async function fetchWithRetry(url: string, options = {}, retries = config.maxRetries) {
-    for (let i = 0; i < retries; i++) {
-      try {
-        const response = await ctx.http.get(url, {
-          timeout: config.responsetimeout * 1000,
-          responseType: 'text', // 强制作为文本
-          ...options,
-        });
-        return JSON.parse(response); // 手动解析
-      } catch (error) {
-        loggerinfo(`[${i + 1}/${retries}] 请求 ${url} 失败: ${error.message || error}`);
-        if (error.response) {
-          loggerinfo(`状态码: ${error.response.status}`);
-          if (error.response.data) {
-            try {
-              loggerinfo(`响应数据: ${JSON.stringify(error.response.data, null, 2)}`);
-            } catch (e) {
-              // loggerinfo(`响应数据解析失败: ${error.response.data}`);
-            }
-          }
-        }
-
-        if (i === retries - 1) {
-          ctx.logger.error(`所有重试均失败，不再重试: ${url}`);
-          throw error; // 抛出最终的错误
-        }
-
-        const delay = config.retryDelay * 1000 * (i + 1); // 递增延迟
-        loggerinfo(`等待 ${delay / 1000} 秒后重试...`);
-        await new Promise<void>((resolve) => ctx.setTimeout(resolve, delay));
-      }
-    }
-  }
-
-  // 确保 NPM 地址以 / 结尾
-  function normalizeNpmUrl(url: string) {
-    return url.endsWith('/') ? url : url + '/';
-  }
-
-  // 获取分类数据
-  const CATEGORIES_API_URL = 'https://koishi-registry.github.io/categories/bundle.json';
-  let categoriesCache: Map<string, string> | null = null;
-  let categoriesLoading: Promise<Map<string, string>> | null = null;
-
-  async function fetchCategories() {
+  // 完整写入临时文件后再替换，取消时保留上次缓存。
+  async function saveMarketData(data: MarketItem[]) {
+    const output = { time: new Date().toUTCString(), total: data.length, version: 1, objects: data };
+    const file = path.resolve(ctx.baseDir, config.cacheJSONpath);
+    const temporary = file + '.' + randomUUID() + '.tmp';
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    requests.check();
     try {
-      let categoryData: Record<string, string[]>;
-      if (config.bundlePath === "./bundle.json") {
-        // 使用本地文件路径
-        const bundlePath = path.resolve(__dirname, config.bundlePath);
-        const bundleContent = await fs.readFile(bundlePath, 'utf8');
-        categoryData = JSON.parse(bundleContent);
-      } else {
-        // 使用远程 URL
-        categoryData = await fetchWithRetry(CATEGORIES_API_URL);
-      }
-
-      const categories = new Map<string, string>();
-      for (const [category, plugins] of Object.entries(categoryData)) {
-        for (const plugin of plugins) {
-          categories.set(plugin.trim(), category);
-        }
-      }
-      return categories;
-    } catch (error) {
-      ctx.logger.error('分类数据加载失败（已尝试所有重试）:', error);
-      return new Map<string, string>(); // 加载失败时返回一个空的 Map
-    }
-  }
-
-
-  async function loadCategories() {
-    if (categoriesCache) {
-      return categoriesCache;
-    }
-    if (categoriesLoading) {
-      return await categoriesLoading;
-    }
-    categoriesLoading = fetchCategories();
-    try {
-      categoriesCache = await categoriesLoading;
-      return categoriesCache;
+      await fs.writeFile(temporary, JSON.stringify(output, null, 2), 'utf8');
+      requests.check();
+      await fs.rename(temporary, file);
     } finally {
-      categoriesLoading = null;
+      await fs.rm(temporary, { force: true });
     }
+    progress.info('数据已保存到文件：' + file);
   }
 
-  async function getCategory(packageName: string) {
-    const categories = await loadCategories();
-    return categories.get(packageName) || 'other';
+  // 规则按实例编译，避免逐包重复构建正则。
+  function compile(rules?: string[]) {
+    return (rules ?? []).map(rule => new RegExp(rule, 'i'));
   }
-
-
-  // 评分计算函数
-  function calculatePackageScore({
-    packageInfo,
-    versionInfo,
-    timeInfo,
-    maintainers,
-    contributors,
-    packageLinks
-  }) {
-    // 质量评分 (0-1)
-    const quality = calculateQualityScore({
-      hasDescription: !!versionInfo.description,
-      hasRepository: !!packageLinks.repository,
-      hasHomepage: !!packageLinks.homepage,
-      hasBugs: !!packageLinks.bugs,
-      hasTypes: !!versionInfo.types || !!versionInfo.typings,
-      maintainersCount: maintainers.length,
-      contributorsCount: contributors.length,
-      hasLicense: !!versionInfo.license
-    })
-
-    // 维护性评分 (0-1)
-    const maintenance = calculateMaintenanceScore({
-      lastUpdated: new Date(timeInfo.modified),
-      commitFrequency: calculateCommitFrequency(timeInfo),
-      maintainersCount: maintainers.length
-    })
-
-    // 流行度评分 (0-1)
-    const popularity = calculatePopularityScore({
-      downloadCount: packageInfo.downloads?.lastMonth || 0,
-      dependentsCount: packageInfo.dependents || 0,
-      starsCount: 0 // 如果有 GitHub API 可以添加
-    })
-
-    // 最终评分 (0-1)
-    const final = (quality * 0.4 + maintenance * 0.35 + popularity * 0.25) * 10
-
-    return {
-      final,
-      quality: quality * 10,
-      popularity: popularity * 10,
-      maintenance: maintenance * 10
-    }
-  }
-
-  function calculateQualityScore({
-    hasDescription,
-    hasRepository,
-    hasHomepage,
-    hasBugs,
-    hasTypes,
-    maintainersCount,
-    contributorsCount,
-    hasLicense
-  }) {
-    let score = 0
-    if (hasDescription) score += 0.2
-    if (hasRepository) score += 0.15
-    if (hasHomepage) score += 0.1
-    if (hasBugs) score += 0.1
-    if (hasTypes) score += 0.15
-    if (hasLicense) score += 0.1
-    score += Math.min(maintainersCount * 0.1, 0.1)
-    score += Math.min(contributorsCount * 0.05, 0.1)
-    return Math.min(score, 1)
-  }
-
-  function calculateMaintenanceScore({
-    lastUpdated,
-    commitFrequency,
-    maintainersCount
-  }) {
-    const now = new Date()
-    const monthsSinceUpdate = (now.getTime() - lastUpdated.getTime()) / (1000 * 60 * 60 * 24 * 30)
-
-    let score = 0
-    score += Math.max(0, 1 - monthsSinceUpdate / 12)
-    score += Math.min(commitFrequency, 1) * 0.5
-    score += Math.min(maintainersCount * 0.2, 0.5)
-
-    return Math.min(score / 2, 1)
-  }
-
-  function calculatePopularityScore({
-    downloadCount,
-    dependentsCount,
-    starsCount
-  }) {
-    const downloadScore = Math.min(downloadCount / 1000, 1)
-    const dependentsScore = Math.min(dependentsCount / 10, 1)
-    const starsScore = Math.min(starsCount / 100, 1)
-
-    return downloadScore * 0.6 + dependentsScore * 0.3 + starsScore * 0.1
-  }
-
-  function calculateCommitFrequency(timeInfo) {
-    const versions = Object.keys(timeInfo).filter(
-      (key) => !['created', 'modified'].includes(key)
-    )
-    if (versions.length < 2) return 0
-
-    const firstVersion = new Date(timeInfo[versions[0]])
-    const lastVersion = new Date(timeInfo[versions[versions.length - 1]])
-    const months = (lastVersion.getTime() - firstVersion.getTime()) / (1000 * 60 * 60 * 24 * 30)
-
-    return months === 0 ? 0 : Math.min(versions.length / months, 1)
-  }
-
-  // 获取单个包的详细信息
-  async function fetchPackageDetails(name, searchResult) {
-    try {
-      const npmUrl = normalizeNpmUrl(config.searchaddress);
-      const pkgUrl = `${npmUrl}${name}`;
-      const pkgData = await fetchWithRetry(pkgUrl);
-
-      const latestVersion = pkgData['dist-tags']?.latest;
-      const versionInfo = latestVersion ? pkgData.versions?.[latestVersion] : {};
-
-      // 检查包是否被弃用
-      if (versionInfo.deprecated || pkgData.deprecated) {
-        return null;
-      }
-
-      // 检查是否有 peerDependencies
-      const peerDeps = versionInfo.peerDependencies || {};
-      if (!peerDeps.koishi) {
-        return null;
-      }
-
-      const koishiManifest = versionInfo.koishi || pkgData.koishi || {};
-      if (koishiManifest.hidden === true || koishiManifest.description?.hidden !== undefined) {
-        return null;
-      }
-
-      const timeInfo = pkgData.time || {};
-      const publisher = {
-        name: versionInfo._npmUser?.name || '',
-        email: versionInfo._npmUser?.email || '',
-        username: versionInfo._npmUser?.name || ''
-      };
-
-      const maintainers = (pkgData.maintainers || []).map((maintainer) => ({
-        name: maintainer.name || '',
-        email: maintainer.email || '',
-        username: maintainer.name || ''
-      }));
-
-      const contributors = Array.isArray(versionInfo.contributors) ? versionInfo.contributors.map(
-        (contributor) => {
-          if (typeof contributor === 'string') {
-            return { name: contributor }
-          }
-          return {
-            name: contributor.name || '',
-            email: contributor.email || '',
-            url: contributor.url || '',
-            username: contributor.name || ''
-          }
-        }
-      ) : [];
-
-
-      const npmLink = config.packagelinks
-        ? (config.searchaddress.startsWith("https://registry.npmjs.org") ? `https://www.npmjs.com/package/${name}` : `https://npmmirror.com/package/${name}`)
-        : `https://www.npmjs.com/package/${name}`; // 默认使用官方 NPM 链接
-
-
-      const packageLinks: Record<string, string> = {
-        npm: npmLink,
-      };
-      if (versionInfo.bugs?.url) {
-        packageLinks.bugs = versionInfo.bugs.url;
-      }
-
-      let repoUrl = null;
-      if (versionInfo.repository) {
-        if (typeof versionInfo.repository === 'object' && versionInfo.repository.url) {
-          repoUrl = versionInfo.repository.url;
-        } else if (typeof versionInfo.repository === 'string') {
-          repoUrl = versionInfo.repository;
-        }
-      }
-
-      // 处理 homepage 和 repository
-      if (versionInfo.homepage) {
-        packageLinks.homepage = versionInfo.homepage;
-      } else if (config.repositoryWithoutHomepage && repoUrl) {
-        const homepageUrl = repoUrl.replace(/^git\+/, ''); // 移除 "git+" 前缀
-        packageLinks.homepage = homepageUrl;
-      }
-
-      if (repoUrl) {
-        packageLinks.repository = repoUrl;
-      }
-
-
-
-      const isVerified = isVerifiedPackage(name);
-      const shortname = getPackageShortname(name);
-
-      if (!koishiManifest.description) {
-        koishiManifest.description = { zh: versionInfo.description || '' };
-      }
-
-      const score = calculatePackageScore({
-        packageInfo: searchResult,
-        versionInfo,
-        timeInfo,
-        maintainers,
-        contributors,
-        packageLinks
-      });
-
-      const downloads = {
-        lastMonth: searchResult.downloads?.all || 0 // 如果有下载量数据
-      };
-      const isInsecure = koishiManifest.insecure === true;
-
-      // 获取分类
-      const category = await getCategory(name);
-
-      return {
-        category: category || 'other',
-        shortname,
-        createdAt: timeInfo.created,
-        updatedAt: timeInfo.modified,
-        updated: timeInfo.modified,
-        portable: false, // 根据需要设置
-        verified: isVerified,
-        score,
-        rating: score.final,
-        license: versionInfo.license || pkgData.license || '',
-        package: {
-          name,
-          keywords: versionInfo.keywords || [],
-          version: latestVersion,
-          description: versionInfo.description || '',
-          publisher,
-          maintainers,
-          license: versionInfo.license || pkgData.license || '',
-          date: timeInfo[latestVersion],
-          links: packageLinks,
-          contributors
-        },
-        flags: {
-          insecure: isInsecure ? 1 : 0
-        },
-        manifest: koishiManifest,
-        publishSize: versionInfo.dist?.unpackedSize || 0,
-        installSize: versionInfo.dist?.size || 0,
-        dependents: 0, // 根据需要设置
-        downloads,
-        insecure: isInsecure,
-        ignored: false
-      };
-    } catch (error) {
-      ctx.logger.error(`Error fetching ${name}:`, error);
-      return null;
-    }
-  }
-
-  // 从 NPM 搜索并获取 Koishi 插件列表
-  async function fetchKoishiPlugins() {
-    // 预加载分类
-    await loadCategories();
-
-    const plugins = [];
-    let fromOffset = 0;
-    const size = 250; // 每次请求的数量
-    let totalPackages = null;
-    // 添加防抖动
-    let lastRequestTime = 0;
-    const requestInterval = 200; // 200毫秒间隔
-
-    while (true) {
-      const now = Date.now();
-      const timeSinceLastRequest = now - lastRequestTime;
-
-      if (timeSinceLastRequest < requestInterval) {
-        await new Promise<void>((resolve) => ctx.setTimeout(resolve, requestInterval - timeSinceLastRequest));
-      }
-
-      const npmUrl = normalizeNpmUrl(config.searchaddress);
-      const params = new URLSearchParams({
-        text: 'koishi-plugin-', // 搜索关键词
-        size: String(size),
-        from: String(fromOffset)
-      });
-
-      const searchUrl = `${npmUrl}-/v1/search?${params}`;
-
-      lastRequestTime = Date.now(); // 更新请求时间
-      const data = await fetchWithRetry(searchUrl);
-
-      if (!totalPackages) {
-        totalPackages = data.total;
-      }
-
-      const results = data.objects || [];
-      if (!results.length) break;
-
-      // 过滤出有效的包
-      const validPackages = results
-        .filter(result => /^(?:@[^/]+\/koishi-plugin-|@koishijs\/plugin-|koishi-plugin-)[\w-]+/.test(result.package?.name))
-        .map(result => ({
-          name: result.package.name,
-          result: {
-            ...result,
-            downloads: result.downloads || { all: 0 } // 获取下载量
-          }
-        }));
-
-
-      // 并行获取包的详细信息
-      const batchPromises = validPackages.map(({ name, result }) =>
-        fetchPackageDetails(name, result)
-      );
-
-      const batchResults = await Promise.all(batchPromises);
-      const validResults = batchResults.filter(Boolean); // 过滤掉 null 值
-      plugins.push(...validResults);
-
-      fromOffset += results.length;
-      if (config.progressinfo) {
-        ctx.logger("storeluna-updating").info(`进度: ${fromOffset}/${totalPackages} | 已收录: ${plugins.length}`);
-      }
-
-      if (fromOffset >= totalPackages) break;
-    }
-
-    ctx.logger("storeluna-updating").info(`\n扫描完成：`);
-    ctx.logger("storeluna-updating").info(`- 总扫描数量: ${totalPackages}`);
-    ctx.logger("storeluna-updating").info(`- 最终收录: ${plugins.length}`);
-
-    return plugins;
-  }
-
-  // 保存数据到 JSON 文件
-  async function saveMarketData(data) {
-    const output = {
-      time: new Date().toUTCString(),
-      total: data.length,
-      version: 1,
-      objects: data,
-    };
-
-    const filePath = path.resolve(ctx.baseDir, config.cacheJSONpath);
-    await fs.mkdir(path.dirname(filePath), { recursive: true });
-    await fs.writeFile(filePath, JSON.stringify(output, null, 2), 'utf8');
-    ctx.logger("storeluna-updating").info(`数据已保存到文件, 绝对路径：${filePath}`);
-  }
+  const blacklist = config.enableFilter ? compile(config.blacklist) : [];
+  const whitelist = config.enableFilter ? compile(config.whitelist) : [];
 
   // 数据过滤逻辑
-  function applyFilters(data: MarketItem[]): [MarketItem[], MarketItem[]] {
-    const filtered = [];
+  function applyFilters(data: MarketItem[]): [MarketItem[], number] {
     const originalCount = data.length;
 
-    // 不安全插件过滤
-    if (config.filterUnsafe) {
-      data = data.filter(item => {
-        if (item.insecure) {
-          filtered.push(item);
-          return false;
-        }
-        return true;
-      });
-    }
-
-    // 规则过滤
-    if (config.enableFilter) {
-      data = data.filter(item => {
-        const isBlacklisted = checkRules(item, config.blacklist);
-        const isWhitelisted = checkRules(item, config.whitelist);
-
-        if (isWhitelisted) return true;
-        if (isBlacklisted) {
-          filtered.push(item);
-          return false;
-        }
-        return true;
-      });
-    }
+    data = data.filter(item => {
+      if (config.filterUnsafe && item.insecure) return false;
+      return !checkRules(item, blacklist) || checkRules(item, whitelist);
+    });
 
     ctx.logger.info(`过滤完成，原始插件数：${originalCount} → 当前插件数：${data.length}`);
-    return [data, filtered];
+    return [data, originalCount - data.length];
   }
 
   // 规则检查工具函数
-  function checkRules(item: MarketItem, rules: string[]) {
-    if (!rules || !rules.length) return false;
-
-    return rules.some(rule => {
-      const regex = new RegExp(rule, 'i');
-      return (
-        regex.test(item.shortname) ||
-        regex.test(item.package.description) ||
-        regex.test(item.package.publisher?.email)
-      );
-    });
+  function checkRules(item: MarketItem, rules: RegExp[]) {
+    return rules.some(regex => regex.test(item.shortname)
+      || regex.test(item.package.description ?? '')
+      || regex.test(item.package.publisher?.email ?? ''));
   }
-
 
   // 状态统计
   const stats = {
@@ -647,53 +189,62 @@ export async function apply(ctx: Context, config: Config) {
     version: 1,
     objects: [],
   };
-  let filteredPlugins = [];
 
-  // 🔒 添加一个锁，防止多个操作同时进行
-  let isUpdating = false;
+  // 同步期间跳过重叠的定时触发
+  let updating: Promise<void> | undefined;
+  const upstream = config.upstream ?? '';
+  const local = upstream.startsWith('file://') || path.isAbsolute(upstream);
 
-  // 初始化或从缓存/上游加载数据
-  async function loadData() {
-    try {
-      let rawData;
-      if (config.type === 'URL') {
-        // 从上游 URL 或本地文件加载
-        const upstream = config.upstream;
-
-        if (upstream.startsWith('file://') || path.isAbsolute(upstream)) {
-          const filePath = upstream.startsWith('file://')
-            ? url.fileURLToPath(upstream)
-            : upstream;
-          rawData = await fs.readFile(filePath, 'utf8');
-        } else {
-          rawData = await ctx.http.get(upstream, { responseType: 'text' });
-        }
-        const loadedData = JSON.parse(rawData);
-        [marketData.objects, filteredPlugins] = applyFilters(loadedData.objects || loadedData); // 兼容旧格式
-        marketData.total = marketData.objects.length;
-        marketData.time = loadedData.time || new Date().toUTCString(); // 更新时间
-
-        stats.syncs++;
-        stats.success++;
-        ctx.logger.info(`从上游同步成功，插件总数：${marketData.total}`);
-
-      } else { // 如果是 NPM 模式，尝试创建空 JSON
-        const filePath = path.resolve(ctx.baseDir, config.cacheJSONpath);
-        try {
-          await fs.access(filePath); // 检查文件是否存在
-          // 读取空的 JSON
-          rawData = await fs.readFile(filePath, 'utf8');
-          const loadedData = JSON.parse(rawData);
-          [marketData.objects, filteredPlugins] = applyFilters(loadedData.objects || loadedData); // 兼容旧格式
-          marketData.total = marketData.objects.length;
-        } catch (error) { // 文件不存在，创建
-          await saveMarketData([]); // 创建一个空的
-        }
-
-        ctx.logger.info(`已加载本地 JSON 文件，插件总数：${marketData.total}`);
+  async function update(npm: boolean) {
+    if (npm) {
+      const plugins = await fetchKoishiPlugins();
+      requests.check();
+      const [objects, filtered] = applyFilters(plugins);
+      await saveMarketData(objects);
+      requests.check();
+      marketData = { time: new Date().toUTCString(), total: objects.length, version: 1, objects };
+      stats.filtered = filtered;
+      if (config.type === 'NPM') {
+        progress.info('请将工作模式改为从上游镜像获取，并填入上面的文件路径。');
       }
+    } else {
+      const raw = local
+        ? await fs.readFile(upstream.startsWith('file://') ? url.fileURLToPath(upstream) : upstream, 'utf8')
+        : await requests.get(upstream);
+      requests.check();
+      const loaded = JSON.parse(raw);
+      const items = loaded.objects ?? loaded;
+      if (!Array.isArray(items)) throw new Error('上游市场数据格式错误');
+      const [objects, filtered] = applyFilters(items);
+      marketData = { time: loaded.time || new Date().toUTCString(), total: objects.length, version: 1, objects };
+      stats.filtered = filtered;
+    }
+    stats.success++;
+    ctx.logger.info('同步成功，插件总数：' + marketData.total);
+  }
 
-      // 延迟 ctx.inject 到 loadData 完成后
+  function synchronize(npm: boolean) {
+    if (requests.disposed || updating) return updating;
+    stats.syncs++;
+    updating = update(npm).catch(error => {
+      if (!requests.disposed) ctx.logger.error('同步失败', error);
+    }).finally(() => { updating = undefined; });
+    return updating;
+  }
+
+  ctx.on('ready', async () => {
+    if (requests.disposed) return;
+    if (config.type === 'NPM') {
+      void synchronize(true);
+    } else {
+      await synchronize(false);
+      if (requests.disposed) return;
+      ctx.server.get(config.path, (request) => {
+        request.status = stats.success ? 200 : 503;
+        request.body = stats.success ? marketData : { message: 'Market data is still loading.' };
+        stats.visits++;
+      });
+      // 路由可用后再刷新市场服务
       ctx.inject(['console', 'console.services.market'], async (ctx) => {
         const consoleService = ctx.get('console') as {
           services?: { market?: { _error: unknown; start(): unknown } }
@@ -702,135 +253,28 @@ export async function apply(ctx: Context, config: Config) {
         if (consoleService && consoleService.services && consoleService.services.market) {
           const marketService = consoleService.services.market;
           marketService['_error'] = null;
-          marketService.start();
+          await marketService.start();
         }
       });
-
-    } catch (error) {
-      ctx.logger.error("加载数据失败：" + error.message);
-    }
-  }
-
-  // 更新数据 (NPM 模式)
-  async function updateDataFromNPM() {
-    if (isUpdating) {
-      ctx.logger.warn("已经在更新中，请勿重复操作。");
-      return;
-    }
-    isUpdating = true;
-
-    try {
-      ctx.logger("storeluna-updating").info("storeluna 当前为 NPM 更新模式，将从 NPM 获取数据并更新本地文件。");
-      ctx.logger("storeluna-updating").info("即将从npm地址拉取内容，请不要重载插件！");
-      let plugins = await fetchKoishiPlugins();
-      [marketData.objects, filteredPlugins] = applyFilters(plugins);
-      marketData.total = marketData.objects.length;
-      marketData.time = new Date().toUTCString();
-      await saveMarketData(marketData.objects);
-      stats.syncs++;
-      stats.success++;
-      ctx.logger("storeluna-updating").info(`从 NPM 同步成功，插件总数：${marketData.total}`);
-      if (config.type === 'NPM') {
-        ctx.logger.info(`请将配置项 "工作模式" 改为 "从上游镜像获取"，并且填入上述文件绝对路径，然后重启 Koishi 以切换到挂载模式。`);
-      }
-    } catch (error) {
-      ctx.logger.error("从 NPM 更新数据失败：" + error.message);
-    } finally {
-      isUpdating = false; // 无论成功失败，都释放锁
-    }
-  }
-
-  // 从上游同步数据 (URL 模式)
-  async function syncDataFromUpstream() {
-    if (isUpdating) {
-      ctx.logger.warn("已经在更新中，请勿重复操作。");
-      return;
-    }
-    isUpdating = true;
-
-    try {
-      ctx.logger.info("storeluna 当前为 URL 模式，将从上游同步数据。");
-      const upstream = config.upstream;
-      let rawData;
-
-      if (upstream.startsWith('file://') || path.isAbsolute(upstream)) {
-        const filePath = upstream.startsWith('file://')
-          ? url.fileURLToPath(upstream)
-          : upstream;
-        rawData = await fs.readFile(filePath, 'utf8');
-      } else {
-        rawData = await ctx.http.get(upstream, { responseType: 'text' });
-      }
-
-      const loadedData = await JSON.parse(rawData);
-      [marketData.objects, filteredPlugins] = applyFilters(loadedData.objects || loadedData);
-      marketData.total = marketData.objects.length;
-      marketData.time = loadedData.time || new Date().toUTCString();
-
-      stats.syncs++;
-      stats.success++;
-      ctx.logger.info(`从上游同步成功，插件总数：${marketData.total}`);
-
-    } catch (error) {
-      ctx.logger.error("从上游同步数据失败：" + error.message);
-    } finally {
-      isUpdating = false;
-    }
-  }
-
-  ctx.on('ready', async () => {
-    // 根据模式决定是否立即更新
-    if (config.type === 'NPM') {
-      updateDataFromNPM();
-    } else {
-      // 如果是 URL 模式，则加载现有数据
-      await loadData();
-
-      // 注册路由 (仅在 URL 模式下)
-      ctx.server.get(config.path, (ctx) => {
-        if (marketData) {
-          ctx.status = 200;
-          ctx.body = marketData; // 直接返回 marketData
-        } else {
-          ctx.status = 503; // Service Unavailable
-          ctx.body = { message: "Market data is still loading." };
-        }
-        stats.visits++;
-      });
-      ctx.logger.info(`路由已注册：${config.path}`);
-
-      // 定时同步 (仅在 URL 模式下)
       if (config.syncInterval > 0) {
-        ctx.setInterval(() => {
-          if (config.upstream && (config.upstream.startsWith('file://') || path.isAbsolute(config.upstream))) {
-            // 如果 upstream 是本地文件，从 NPM 更新
-            updateDataFromNPM();
-          } else {
-            // 否则，从 upstream 同步
-            syncDataFromUpstream();
-          }
-        }, config.syncInterval * 1000);
+        ctx.setInterval(() => { void synchronize(local); }, config.syncInterval * 1000);
       }
-
     }
 
-    // 统计报告 (与之前相同, 但只在 URL 模式下)
     if (config.reportInterval > 0) {
       ctx.setInterval(() => {
         const report = config.reportTemplate
           .replace('{visits}', String(stats.visits))
           .replace('{syncs}', String(stats.syncs))
           .replace('{success}', String(stats.success))
-          .replace('{filtered}', String(filteredPlugins.length));
+          .replace('{filtered}', String(stats.filtered));
         ctx.logger.info(report);
       }, config.reportInterval * 1000);
     }
   });
 
   ctx.on('dispose', () => {
-    // 在插件停用时取消更新
-    isUpdating = false;
-    ctx.logger.warn('插件已停用，已取消当前更新任务。');
+    requests.dispose();
+    return updating;
   });
-
 }

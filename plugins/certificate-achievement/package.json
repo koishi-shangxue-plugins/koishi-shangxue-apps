@@ -1,6 +1,6 @@
 {
   "name": "koishi-plugin-certificate-achievement",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",

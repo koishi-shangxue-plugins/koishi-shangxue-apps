@@ -30,7 +30,7 @@ export type PluginConfig = ReturnType<typeof Config>;
 
 export function apply(ctx: Context, Config: PluginConfig) {
     async function getRandomLexicon() {
-        const filePath = path.join(__dirname, 'LexiconEraShift.json');
+        const filePath = path.join(__dirname, '../lib/LexiconEraShift.json');
         const fileContent = await fs.readFile(filePath, { encoding: 'utf-8' });
         const lexicons = JSON.parse(fileContent);
         const randomIndex = Math.floor(Math.random() * lexicons.length);
@@ -39,29 +39,31 @@ export function apply(ctx: Context, Config: PluginConfig) {
     async function generateHandlePinyinsImage(words, paraphrase) {
         const browser = ctx.puppeteer.browser;
         const context = await browser.createBrowserContext();
-        const page = await context.newPage();
-        await page.setViewport({ width: 750, height: 250, deviceScaleFactor: 1 });
-        const filePath = path.join(__dirname, 'newword.html');
-        let htmlContent = await fs.readFile(filePath, { encoding: 'utf-8' });
-        // 动态HTML
-        const wordHtml = words.split('').map(char => `
-<div class="word" data-v-1ac9b022>
-<span class="line" data-v-1ac9b022></span>
-<span class="line" data-v-1ac9b022></span>
-<span class="text" data-v-1ac9b022>${char}</span>
-</div>
-`).join('');
+        try {
+          const page = await context.newPage();
+          await page.setViewport({ width: 750, height: 250, deviceScaleFactor: 1 });
+          const filePath = path.join(__dirname, '../lib/newword.html');
+          let htmlContent = await fs.readFile(filePath, { encoding: 'utf-8' });
+          // 动态HTML
+          const wordHtml = words.split('').map(char => `
+  <div class="word" data-v-1ac9b022>
+  <span class="line" data-v-1ac9b022></span>
+  <span class="line" data-v-1ac9b022></span>
+  <span class="text" data-v-1ac9b022>${char}</span>
+  </div>
+  `).join('');
 
-        htmlContent = htmlContent.replace('<!--词语-->', wordHtml);
-        htmlContent = htmlContent.replace('<!--词语的释义-->', paraphrase);
-        await page.setContent(htmlContent, { waitUntil: 'load' });
-        const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
-        await page.close();
-        await context.close();
-        if (Config.consoleinfo) {
-            logger.error(`\n词语: ${words}\n词语的释义: ${paraphrase}`);
+          htmlContent = htmlContent.replace('<!--词语-->', wordHtml);
+          htmlContent = htmlContent.replace('<!--词语的释义-->', paraphrase);
+          await page.setContent(htmlContent, { waitUntil: 'load' });
+          const imageBuffer = await page.screenshot({ fullPage: true, type: 'png' });
+          if (Config.consoleinfo) {
+              logger.error(`\n词语: ${words}\n词语的释义: ${paraphrase}`);
+          }
+          return imageBuffer;
+        } finally {
+          await context.close();
         }
-        return imageBuffer;
     }
 
     ctx.command('词语新解 <wordtextinput:text>')
