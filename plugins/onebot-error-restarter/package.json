@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-onebot-error-restarter",
   "description": "捕获 OneBot `_request is not a function` 错误并自动重启 Koishi",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",

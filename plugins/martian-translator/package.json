@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-martian-translator",
   "description": "火星文转换插件，可以将中文转换为火星文，或将火星文转换回中文。",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",

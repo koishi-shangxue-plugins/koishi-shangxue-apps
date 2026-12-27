@@ -1,7 +1,7 @@
 import type { Context } from 'koishi';
 import * as koishi from 'koishi';
-import * as fs from 'fs';
-import * as path from 'path';
+import { readFile } from 'node:fs/promises';
+import * as path from 'node:path';
 const logger = new koishi.Logger('weather-qq-rainbowsky');
 export const name = "weather-qq-rainbowsky";
 export const usage = `
@@ -13,14 +13,20 @@ export const Config = koishi.Schema.object({
     .description('多日天气查询时 返回的天气天数。请填入1到15的正整数。')
     .default(3),
 });
-async function queryWeatherPrimary(city, config, ctx) {
-  const cityidMap = {};
-  const cityidLines = fs.readFileSync(path.join(__dirname, "cityid.txt"), "utf-8").split(/\r?\n/);
-  cityidLines.forEach(line => {
-    const [id, name] = line.split('=');
-    cityidMap[name] = id;
-  });
-  const cityid = cityidMap[city];
+// 源码热重载和发布版本共用 lib 目录中的城市表。
+async function loadCities(file: string, separator: string, idFirst: boolean) {
+  const table = new Map<string, string>();
+  const content = await readFile(path.resolve(__dirname, '../lib', file), 'utf8');
+  for (const line of content.split(/\r?\n/)) {
+    const [first, second] = line.split(separator);
+    const [name, id] = idFirst ? [second, first] : [first, second];
+    if (name && id && /^\d+$/.test(id.trim())) table.set(name.trim(), id.trim());
+  }
+  return table;
+}
+
+async function queryWeatherPrimary(city: string, config: PluginConfig, ctx: Context, cities: Map<string, string>) {
+  const cityid = cities.get(city);
   if (!cityid) {
     return "无法找到该城市的cityid，请输入正确的城市名称。";
   }
@@ -51,23 +57,13 @@ async function queryWeatherPrimary(city, config, ctx) {
     return `查询天气信息时出错: ${error.message}，请稍后重试。`;
   }
 }
-const adcodeMap = {};
-const adcodeLines = fs.readFileSync(path.join(__dirname, "adcode.txt"), "utf-8").split(/\r?\n/);
-adcodeLines.forEach(line => {
-  const [name, adcode] = line.split(/\t/);
-  adcodeMap[name] = adcode;
-});
-function findAdcode(cityName) {
-  let foundAdcode = null;
-  Object.keys(adcodeMap).forEach(name => {
-    if (name.includes(cityName)) {
-      foundAdcode = adcodeMap[name];
+async function queryWeatherSecondary(city: string, ctx: Context, codes: Map<string, string>) {
+  let adcode = codes.get(city);
+  if (!adcode && city) {
+    for (const [name, code] of codes) {
+      if (name.includes(city)) adcode = code;
     }
-  });
-  return foundAdcode;
-}
-async function queryWeatherSecondary(city, ctx) {
-  const adcode = findAdcode(city);
+  }
   if (!adcode) {
     return "无法找到该城市的adcode，请输入正确的城市名称。";
   }
@@ -93,15 +89,20 @@ async function queryWeatherSecondary(city, ctx) {
 export type PluginConfig = ReturnType<typeof Config>;
 
 export async function apply(ctx: Context, config: PluginConfig) {
+  const [cities, codes] = await Promise.all([
+    loadCities('cityid.txt', '=', true),
+    loadCities('adcode.txt', '\t', false),
+  ]);
+  if (!ctx.scope.isActive) return;
   ctx.command("weather-qq-rainbowsky")
   ctx.command("weather-qq-rainbowsky/weather-未来天气 <city>")
     .action(async ({ session }, city) => {
-      const weatherInfo = await queryWeatherPrimary(city, config, ctx);
+      const weatherInfo = await queryWeatherPrimary(city, config, ctx, cities);
       await session.send(weatherInfo);
     });
   ctx.command("weather-qq-rainbowsky/weather-当日天气 <city>")
     .action(async ({ session }, city) => {
-      const weatherInfo = await queryWeatherSecondary(city, ctx);
+      const weatherInfo = await queryWeatherSecondary(city, ctx, codes);
       await session.send(weatherInfo);
     });
 }

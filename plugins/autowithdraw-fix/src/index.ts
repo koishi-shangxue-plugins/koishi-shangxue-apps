@@ -1,4 +1,5 @@
-import { Context, Schema, sleep, h } from "koishi";
+import { Context, Schema, h } from "koishi";
+import { createTracker, originKey } from "./tracker";
 
 export const name = "autowithdraw-fix";
 export const inject = ["logger"];
@@ -109,247 +110,86 @@ export const Config =
     }).description('调试设置'),
   ]);
 
-interface MessageIdMap {
-  [originId: string]: {
-    replyIds: string[];
-    sessionSn: number;
-  };
+interface PluginConfig {
+  enableplatform: string[];
+  withdrawExpire: number;
+  returntable?: { include: string }[];
+  autodeleteMessage: boolean;
+  autodeleteMessagewithdrawExpire?: number;
+  quoteEnable: boolean;
+  returnquotetable?: { include: string }[];
+  morequoteEnable?: {
+    hModel: 'text' | 'at' | 'sharp' | 'quote' | 'image' | 'audio' | 'video' | 'file';
+    value: string;
+    replacecontent: boolean;
+  }[];
+  loggerinfo: boolean;
+  loggerinfo_content: boolean;
+  loggerinfo_setInterval: boolean;
 }
 
-const messageIdMap: MessageIdMap = {};
-const withdrawnSessions = new Set<number>(); // 记录已撤回的session.sn
-const pendingCleanup = new Map<string, () => void>(); // 记录清理定时器，key为originId
+export function apply(ctx: Context, config: PluginConfig) {
+  const debug = (...args: unknown[]) => {
+    if (config.loggerinfo) ctx.logger(`DEV:${name}`).info(args);
+  };
+  const tracker = createTracker(
+    ctx, config.withdrawExpire,
+    config.autodeleteMessage ? config.autodeleteMessagewithdrawExpire ?? 60 : undefined,
+    (id, error) => ctx.logger.error(`撤回失败，消息 ID: ${id}`, error),
+  );
 
-export async function apply(ctx: Context, config) {
-
-  ctx.on('ready', () => {
-
-    function logInfo(...args: (any)[]) {
-      if (config.loggerinfo) {
-        ctx.logger(`DEV:${name}`).info(args)
-      }
-    }
-
-    if (config.loggerinfo) {
-      ctx.command('撤回测试')
-        .action(async ({ session },) => {
-          const aaa = await session.send(h.quote(session.messageId) + "即时回复111");
-          ctx.logger.info(aaa)
-          const bbb = await session.send("即时回复222");
-          ctx.logger.info(bbb)
-          await sleep(10 * 1000);
-          const ccc = await session.send("延时回复222");
-          ctx.logger.info(ccc)
-          const ddd = await session.send("延时回复222");
-          ctx.logger.info(ddd)
-        });
-
-      if (config.loggerinfo_setInterval) {
-        // 定时打印 messageIdMap 视检
-        ctx.setInterval(() => {
-          logInfo("messageIdMap 内容 (每 20 秒打印):", messageIdMap);
-          logInfo("withdrawnSessions 内容 (每 20 秒打印):", withdrawnSessions);
-        }, 20 * 1000);
-      }
-    }
-
-    // 清理 messageIdMap 记录
-    function scheduleCleanup(originId: string, sessionSn: number) {
-      // 取消已有的定时器
-      if (pendingCleanup.has(originId)) {
-        pendingCleanup.get(originId)(); // 执行取消定时器的函数
-      }
-
-      // 设置新的定时器
-      const timer = ctx.setTimeout(() => {
-        delete messageIdMap[originId]; // 定时清理 messageIdMap
-        pendingCleanup.delete(originId);
-        logInfo(`[withdrawExpire] 已定时清理 messageIdMap 记录, originId: ${originId}, sessionSn: ${sessionSn}`);
-      }, config.withdrawExpire * 1000);
-
-      pendingCleanup.set(originId, timer);
-    }
-
-    ctx.on("before-send", async (_session, options) => {
-      if (!options?.session) {
-        return;
-      }
-
-      if (!config.enableplatform.includes(options.session.platform)) {
-        return; // 插件不生效
-      }
-
-      const inputSession = options.session;
-      const outputSession = _session;
-      const inputMessageId = inputSession.messageId;
-      const outputContent = outputSession.content;
-      const sessionSn = inputSession.sn;
-
-      if (!inputMessageId) {
-        return;
-      } else {
-        logInfo("========= before-send 事件触发 =========");
-        logInfo("inputMessageId: ", inputMessageId);
-      }
-
-      if (config.loggerinfo_content) logInfo("原始响应发送内容:", outputContent);
-      logInfo("Session SN:", sessionSn);
-
-      // 检查消息内容是否为空
-      if (!outputContent || outputContent.trim() === '') {
-        logInfo("消息内容为空，跳过代理发送");
-        logInfo("========= before-send 事件结束 =========");
-        return; // 跳过处理，使用原始发送方式
-      }
-
-      // 检查是否来自已撤回的session
-      if (withdrawnSessions.has(sessionSn)) {
-        logInfo(`拦截已撤回session的后续消息: SN=${sessionSn}`);
-        outputSession.content = '';
-        logInfo("========= before-send 事件结束 =========");
-        return true; // 返回一个 truthy 值可以取消消息的发送
-      }
-
-      const shouldSkip = config.returntable.some(item => outputContent.includes(item.include));
-      if (shouldSkip) {
-        logInfo("消息内容包含特定内容，跳过处理");
-        logInfo("========= before-send 事件结束 =========");
-        return; // 直接返回，不执行后续逻辑
-      }
-
-      // 初始化或获取记录
-      if (inputMessageId && !messageIdMap[inputMessageId]) {
-        messageIdMap[inputMessageId] = {
-          replyIds: [],
-          sessionSn: sessionSn
-        };
-      }
-
-      // 发送消息并记录消息ID
-      try {
-        let messageToSend: string | h = outputContent;
-
-        if (config.quoteEnable) {
-          const shouldReturnOriginal = config.returnquotetable.some(item => outputContent.includes(item.include));
-          if (!shouldReturnOriginal) {
-            logInfo("自定义消息前缀处理开始");
-            let prefix = '';
-
-            for (const item of config.morequoteEnable) {
-              let value = item.value;
-
-              // 处理变量替换
-              if (item.replacecontent) {
-                try {
-                  value = new Function('session', `return ${value}`)(inputSession);
-                } catch (error) {
-                  ctx.logger.error(`变量替换失败: ${value}`, error);
-                  continue;
-                }
-              }
-              try {
-                prefix += h[item.hModel](value);
-              } catch (error) {
-                ctx.logger.error(`h.${item.hModel} 调用失败`, error);
-              }
-            }
-            messageToSend = prefix + messageToSend;
-            logInfo("处理后的消息前缀: ", prefix);
-            if (config.loggerinfo_content) logInfo("处理后的消息内容: ", messageToSend);
-          }
-        }
-
-        if (config.loggerinfo_content) {
-          logInfo("发送内容:", messageToSend);
-        }
-        const sendmessageIds = await outputSession.send(messageToSend);
-        logInfo("手动发送消息成功，消息 IDs:", sendmessageIds);
-
-        // 将新消息ID添加到映射中
-        messageIdMap[inputMessageId].replyIds.push(...sendmessageIds);
-        logInfo(`messageIdMap 更新 (添加记录)`, {
-          originId: inputMessageId,
-          replyIds: sendmessageIds,
-          currentMap: messageIdMap
-        });
-
-        // 启动定时清理
-        scheduleCleanup(inputMessageId, sessionSn);
-
-        // 自动撤回逻辑
-        if (config.autodeleteMessage) {
-          ctx.setTimeout(async () => {
-            for (const id of sendmessageIds) {
-              try {
-                await outputSession.bot.deleteMessage(outputSession.channelId, id);
-                logInfo(`[autodeleteMessage] 自动撤回成功, 消息ID: ${id}`);
-              } catch (error: any) {
-                ctx.logger.error(`[autodeleteMessage] 自动撤回失败, 消息ID: ${id}`, error);
-              }
-            }
-            // 自动撤回后立即删除 messageIdMap 记录
-            delete messageIdMap[inputMessageId];
-            logInfo(`messageIdMap 更新 (autodeleteMessage 自动撤回后删除记录)`, {
-              currentMap: messageIdMap
-            });
-          }, config.autodeleteMessagewithdrawExpire * 1000);
-        }
-
-        // 清空原始内容防止重复发送
-        outputSession.content = '';
-        logInfo("========= before-send 事件结束 =========");
-        return true; // 返回一个 truthy 值可以取消消息的发送
-      } catch (error: any) {
-        ctx.logger.error("手动发送消息失败:", error);
-        logInfo("========= before-send 事件结束 =========");
-        return;
-      }
-    }, true);
-
-    ctx.on("message-deleted", async (session) => {
-      if (session.userId === session.selfId) { // 不处理bot的撤回
-        return;
-      }
-      logInfo("========= message-deleted 事件触发 =========");
-      const originId = session.messageId;
-      if (!originId || !messageIdMap[originId]) {
-        logInfo('[message-deleted] 警告: 未找到关联的回复消息');
-        logInfo("========= message-deleted 事件结束 =========");
-        return;
-      }
-
-      const { replyIds, sessionSn } = messageIdMap[originId];
-      logInfo(`[message-deleted] 撤回处理, 原始消息ID: ${originId}`, {
-        associatedIds: replyIds,
-        sessionSn: sessionSn
-      });
-
-      // 标记该session.sn为已撤回
-      withdrawnSessions.add(sessionSn);
-      logInfo(`[message-deleted] 已标记session.sn为已撤回: ${sessionSn}`);
-
-      // 在 withdrawExpire 秒后从 withdrawnSessions 中移除该 session.sn
-      ctx.setTimeout(() => {
-        withdrawnSessions.delete(sessionSn);
-        logInfo(`[withdrawnSessions] 已定时清理 session.sn: ${sessionSn}`);
-      }, config.withdrawExpire * 1000);
-
-      // 撤回所有已发送的消息
-      for (const id of replyIds) {
-        try {
-          await session.bot.deleteMessage(session.channelId, id);
-          logInfo(`[message-deleted] 撤回成功, 消息ID: ${id}`);
-        } catch (error: any) {
-          ctx.logger.error(`[message-deleted] 撤回失败, 消息ID: ${id}`, error);
-        }
-      }
-      // 用户撤回后立即删除 messageIdMap 记录
-      delete messageIdMap[originId];
-      logInfo(`messageIdMap 更新 (message-deleted 用户撤回后删除记录)`, {
-        currentMap: messageIdMap
-      });
-      logInfo("========= message-deleted 事件结束 =========");
+  if (config.loggerinfo) {
+    ctx.command('撤回测试').action(async ({ session }) => {
+      debug(await session.send(h.quote(session.messageId) + "即时回复111"));
+      debug(await session.send("即时回复222"));
+      await ctx.sleep(10000).catch(() => {});
+      if (!ctx.scope.isActive) return;
+      debug(await session.send("延时回复222"));
+      if (ctx.scope.isActive) debug(await session.send("延时回复222"));
     });
-  });
 
+    if (config.loggerinfo_setInterval) {
+      ctx.setInterval(() => debug("原消息关联数", tracker.size), 20000);
+    }
+  }
+
+  ctx.on("before-send", async (output, options) => {
+    const input = options?.session;
+    if (!input || input.type === 'send' || !config.enableplatform.includes(input.platform)) return;
+    const key = originKey(input);
+    const content = output.content;
+    if (!key || !content?.trim()) return;
+    if (tracker.withdrawn(key)) return true;
+    if (config.returntable?.some(item => content.includes(item.include))) return;
+
+    let prefix = '';
+    if (config.quoteEnable && !config.returnquotetable?.some(item => content.includes(item.include))) {
+      for (const item of config.morequoteEnable ?? []) {
+        try {
+          const value = item.replacecontent ? new Function('session', `return ${item.value}`)(input) : item.value;
+          prefix += h[item.hModel](value);
+        } catch (error) {
+          ctx.logger.error(`生成前缀 h.${item.hModel} 失败`, error);
+        }
+      }
+    }
+
+    if (config.loggerinfo_content) debug("代发内容", prefix + content);
+    const record = tracker.begin(key);
+    try {
+      const ids = await output.send(prefix + content);
+      debug("代发消息编号", ids);
+      await tracker.sent(key, record, output, ids ?? []);
+    } catch (error) {
+      ctx.logger.error("代发或记录回复失败", error);
+    }
+    // 已尝试代发，不能因回执异常或撤回竞争再走一遍原始发送。
+    return true;
+  }, true);
+
+  ctx.on("message-deleted", async (session) => {
+    if (session.userId === session.selfId || !config.enableplatform.includes(session.platform)) return;
+    const key = originKey(session);
+    if (key) await tracker.withdraw(key);
+  });
 }

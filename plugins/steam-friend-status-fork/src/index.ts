@@ -21,7 +21,8 @@ import {
   setUserNickname,
 } from "./userdata";
 import { initializePluginLogger } from "./logger";
-import { type Delivery, pollSteamBroadcast, updatePlayerHeadshots } from "./broadcast";
+import { pollSteamBroadcast, updatePlayerHeadshots } from "./broadcast";
+import { DeliveryStore } from "./deliveries";
 import { toggleChannelBroadcast } from "./channel-settings";
 
 export const name = "steam-friend-status-fork";
@@ -77,6 +78,12 @@ export const Config = Schema.intersect([
     broadcastWithImage: Schema.boolean()
       .default(true)
       .description("播报时附带图片"),
+    persistDeliveries: Schema.boolean()
+      .default(true)
+      .description("在本地保存待补发的群播报进度，关闭后清除已保存进度，仅在内存中重试"),
+    deliveryExpiryMinutes: Schema.number()
+      .min(1).step(1).default(30)
+      .description("状态变化后的补发有效期（分钟），过期后等待下一次游戏状态变化"),
   }).description("基础设置"),
 
   Schema.object({
@@ -154,6 +161,8 @@ export interface PluginConfig {
   interval: number;
   useSteamName: boolean;
   broadcastWithImage: boolean;
+  persistDeliveries: boolean;
+  deliveryExpiryMinutes: number;
   useApifoxProxy: boolean;
   maxRetries: number;
   showcardmode: "1" | "2";
@@ -190,7 +199,8 @@ export function apply(ctx: Context, config: PluginConfig) {
   );
 
   let disposed = false;
-  const deliveries = new Map<string, Delivery>();
+  const deliveries = new DeliveryStore(ctx.baseDir, config.persistDeliveries !== false,
+    (config.deliveryExpiryMinutes ?? 30) * 60000, logger);
   let polling = false;
   let disposeInterval: (() => void) | undefined;
 
@@ -218,7 +228,9 @@ export function apply(ctx: Context, config: PluginConfig) {
       });
   };
 
-  ctx.on("ready", () => {
+  ctx.on("ready", async () => {
+    await deliveries.run(() => deliveries.restore());
+    if (disposed) return;
     void initHeadshots(ctx, () => disposed).catch((error) => {
       logger.error("初始化 Steam 头像失败:", error);
     });
@@ -233,10 +245,9 @@ export function apply(ctx: Context, config: PluginConfig) {
 
   ctx.on("dispose", () => {
     disposed = true;
-    deliveries.clear();
-    polling = false;
     disposeInterval?.();
     disposeInterval = undefined;
+    return deliveries.stop();
   });
 
   // 指令注册

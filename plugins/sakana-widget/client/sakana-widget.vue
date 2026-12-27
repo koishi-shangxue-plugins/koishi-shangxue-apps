@@ -6,6 +6,7 @@
 
 <script lang="ts">
 import { defineComponent, onMounted, onBeforeUnmount, ref, computed, watch, reactive } from 'vue'
+import { acquireResources, type Widget, type WidgetConstructor } from './resources'
 
 // 定义类型
 interface SakanaWidgetState {
@@ -38,7 +39,7 @@ interface SakanaConfig {
     threshold?: number
     rotate?: number
     title?: boolean
-    customCharacters?: any[]
+    customCharacters?: { name: string, image: string, initialState?: Partial<SakanaWidgetState> }[]
     offsetX?: number
     offsetY?: number
 }
@@ -67,12 +68,17 @@ export default defineComponent({
             customCharacters: []
         })
 
+        const lifetime = new AbortController()
+        let pending: AbortController | undefined
+        let resources: ReturnType<typeof acquireResources> | undefined
+
         // 加载本地配置文件
         const loadConfig = async () => {
             try {
-                const response = await fetch('/sakana-widget/public/config.json')
+                const response = await fetch('/sakana-widget/public/config.json', { signal: lifetime.signal })
                 if (response.ok) {
                     const configData = await response.json()
+                    if (lifetime.signal.aborted) return
 
                     // 如果配置数据是角色数组，则设置为 customCharacters
                     if (Array.isArray(configData) && configData.length > 0 && configData[0].name) {
@@ -89,6 +95,7 @@ export default defineComponent({
                     console.error('无法加载配置文件:', response.statusText)
                 }
             } catch (error) {
+                if (lifetime.signal.aborted) return
                 console.error('加载配置文件失败:', error)
             }
         }
@@ -101,22 +108,21 @@ export default defineComponent({
                 console.groupEnd()
         */
         const container = ref(null)
-        const sakanaWidget = ref(null)
-        let widget: any = null
-        let SakanaWidgetClass: any = null
+        const sakanaWidget = ref<HTMLElement | null>(null)
+        let widget: Widget | null = null
+        let SakanaWidgetClass: WidgetConstructor | undefined
+
+        function unmountWidget() {
+            const current = widget
+            widget = null
+            const host = sakanaWidget.value
+            // 组件自带的关闭按钮也可能已经移除了内部节点。
+            if (current && host?.firstElementChild?.firstElementChild) current.unmount()
+            host?.replaceChildren()
+        }
 
         // 从配置中获取自定义角色
-        const customCharacters = computed(() => {
-            // 如果配置中直接是角色数组，则使用它
-            if (Array.isArray(config.customCharacters)) {
-                return config.customCharacters;
-            }
-            // 如果配置本身就是角色数组，则直接使用
-            if (Array.isArray(config) && config.length > 0 && config[0].name) {
-                return config;
-            }
-            return []
-        })
+        const customCharacters = computed(() => config.customCharacters ?? [])
 
         // 获取配置
         const getConfig = () => {
@@ -155,14 +161,15 @@ export default defineComponent({
         })
 
         // 注册所有角色
-        const registerAllCharacters = async () => {
+        const registerAllCharacters = async (signal: AbortSignal): Promise<Record<string, string>> => {
             if (!SakanaWidgetClass || !customCharacters.value.length) return {}
 
             const registeredCharacters: { [key: string]: string } = {}
 
             // 注册所有自定义角色
             for (const char of customCharacters.value) {
-                const actualCharacterName = await registerCharacter(char)
+                const actualCharacterName = await registerCharacter(char, signal)
+                if (signal.aborted) break
                 if (actualCharacterName) {
                     registeredCharacters[char.name] = actualCharacterName
                 } else {
@@ -175,25 +182,17 @@ export default defineComponent({
 
         // 初始化 sakana-widget
         const initSakanaWidget = async () => {
-            if (!sakanaWidget.value || !SakanaWidgetClass) return
+            if (!sakanaWidget.value || !SakanaWidgetClass || lifetime.signal.aborted) return
+            pending?.abort()
+            pending = new AbortController()
+            const { signal } = pending
 
             try {
                 // 获取当前配置
                 const currentConfig = getConfig()
 
-                // 清除所有已注册的自定义角色（保留默认角色）
-                const allCharacters = SakanaWidgetClass.getCharacters();
-                if (allCharacters) {
-                    Object.keys(allCharacters).forEach(charName => {
-                        // 只清除非默认角色
-                        if (charName !== 'chisato' && charName !== 'takina') {
-                            delete allCharacters[charName];
-                        }
-                    });
-                }
-
-                // 注册所有角色
-                const registeredCharacters = await registerAllCharacters()
+                const registeredCharacters = await registerAllCharacters(signal)
+                if (signal.aborted || !sakanaWidget.value) return
 
                 // 确定要使用的角色名称
                 const selectedCharName = currentConfig.character;
@@ -216,7 +215,7 @@ export default defineComponent({
                 }
 
                 // 验证角色确实存在
-                const allChars = SakanaWidgetClass.getCharacters();
+
 
                 const finalChar = SakanaWidgetClass.getCharacter(actualCharacterName);
                 if (!finalChar) {
@@ -240,15 +239,17 @@ export default defineComponent({
                     }
                 })
 
-                // 挂载到 DOM 元素
-                widget.mount('#sakana-widget')
+                // SDK 会替换挂载元素，使用内层节点保持 Vue 的 ref 有效。
+                const target = document.createElement('div')
+                sakanaWidget.value.replaceChildren(target)
+                widget.mount(target)
             } catch (error) {
                 console.error('Failed to initialize sakana-widget:', error)
             }
         }
 
         // 注册单个角色的辅助函数
-        const registerCharacter = async (char: { name: string, image: string, initialState?: any }) => {
+        const registerCharacter = async (char: { name: string, image: string, initialState?: Partial<SakanaWidgetState> }, signal: AbortSignal) => {
             if (!SakanaWidgetClass) {
                 console.error('SakanaWidgetClass not available');
                 return null;
@@ -279,7 +280,7 @@ export default defineComponent({
                     try {
                         const proxyUrl = `/sakana-widget/public/proxy-image?url=${encodeURIComponent(imageUrl)}`;
 
-                        const response = await fetch(proxyUrl);
+                        const response = await fetch(proxyUrl, { signal });
                         if (response.ok) {
                             const data = await response.json();
                             if (data.base64Image) {
@@ -293,6 +294,7 @@ export default defineComponent({
                             return null;
                         }
                     } catch (error) {
+                        if (signal.aborted) return null
                         console.error(`Failed to proxy image for ${characterName}:`, error);
                         return null;
                     }
@@ -319,6 +321,7 @@ export default defineComponent({
                 }
 
                 // 使用静态方法注册角色
+                if (signal.aborted) return null
                 SakanaWidgetClass.registerCharacter(characterName, customChar);
 
                 // 验证角色是否成功注册
@@ -337,65 +340,33 @@ export default defineComponent({
         }
 
         onMounted(async () => {
+            await loadConfig()
+            if (lifetime.signal.aborted || !customCharacters.value.length) return
+            resources = acquireResources()
             try {
-                // 先加载配置文件
-                await loadConfig()
-
-                // 确保配置中有自定义角色
-                if (!customCharacters.value || customCharacters.value.length === 0) {
-                    console.error('No custom characters found in config');
-                    return;
-                }
-
-                // 导入本地 CSS  
-                const link = document.createElement('link')
-                link.rel = 'stylesheet'
-                link.href = '/sakana-widget/public/sakana.min.css'
-                document.head.appendChild(link)
-
-                // 动态导入本地 sakana-widget
-                const script = document.createElement('script')
-                script.src = '/sakana-widget/public/sakana.min.js'
-                document.head.appendChild(script)
-
-                // 等待脚本加载完成
-                script.onload = async () => {
-                    // 获取全局 SakanaWidget 类
-                    SakanaWidgetClass = (window as any).SakanaWidget
-
-                    if (!SakanaWidgetClass) {
-                        console.error('SakanaWidget class not found in window object');
-                        return;
-                    }
-
-                    // 等待 CSS 加载完成后初始化
-                    if (link.sheet) {
-                        setTimeout(() => initSakanaWidget(), 100);
-                    } else {
-                        link.onload = () => {
-                            setTimeout(() => initSakanaWidget(), 100);
-                        }
-                    }
-                }
+                const ctor = await resources.ready
+                if (lifetime.signal.aborted) return
+                SakanaWidgetClass = ctor
+                await initSakanaWidget()
             } catch (error) {
-                console.error('Failed to load sakana-widget:', error)
+                resources.release()
+                if (!lifetime.signal.aborted) console.error('加载 Sakana Widget 失败', error)
             }
         })
 
-        // 监听配置变化
         watch(config, () => {
-            if (widget && SakanaWidgetClass) {
-                // 卸载旧实例
-                widget.unmount()
-                // 重新初始化
-                initSakanaWidget()
-            }
+            if (!SakanaWidgetClass) return
+            unmountWidget()
+            void initSakanaWidget()
         }, { deep: true })
 
         onBeforeUnmount(() => {
-            // 卸载组件
-            if (widget) {
-                widget.unmount()
+            lifetime.abort()
+            pending?.abort()
+            try {
+                unmountWidget()
+            } finally {
+                resources?.release()
             }
         })
 

@@ -1,7 +1,8 @@
 import type { Context } from 'koishi';
 import { Schema, Logger, h } from 'koishi';
-import { promises as fs } from 'fs';
-import * as path from 'path';
+import { pathToFileURL } from 'node:url';
+import { createAudioList } from './library';
+import * as path from 'node:path';
 
 export const name = 'local-audio-sender';
 export const usage = `
@@ -59,48 +60,12 @@ export const Config = Schema.intersect([
     }).description('调试设置'),
 ]);
 
-// 递归获取文件
-async function getFilesRecursively(dir) {
-    let files = [];
-    const items = await fs.readdir(dir, { withFileTypes: true });
-    for (const item of items) {
-        const fullPath = path.join(dir, item.name);
-        if (item.isDirectory()) {
-            files = files.concat(await getFilesRecursively(fullPath));
-        } else {
-            files.push(fullPath);
-        }
-    }
-    return files;
-}
-
-// 获取文件列表
-async function getFileList(filepath, recursiveSearch) {
-    if (filepath.startsWith('http')) {
-        // 如果是 URL，直接返回
-        return [filepath];
-    }
-    const stats = await fs.stat(filepath);
-    if (stats.isDirectory()) {
-        return recursiveSearch ? await getFilesRecursively(filepath) : await fs.readdir(filepath).then(files => files.map(file => path.join(filepath, file)));
-    }
-    if (stats.isFile()) {
-        const ext = path.extname(filepath).toLowerCase();
-        if (ext === '.txt') {
-            const content = await fs.readFile(filepath, 'utf-8');
-            return content.split('\n').map(line => line.trim()).filter(line => line);
-        } else {
-            return [filepath];
-        }
-    }
-    return [];
-}
-
 // 应用插件
 export type PluginConfig = ReturnType<typeof Config>;
 
 export function apply(ctx: Context, config: PluginConfig) {
-    const loggerinfo = (message) => {
+    const getFileList = createAudioList(ctx, config.recursiveSearch);
+    const loggerinfo = (message: string) => {
         if (config.enableLogging) {
             ctx.logger.info(message);
         }
@@ -112,8 +77,9 @@ export function apply(ctx: Context, config: PluginConfig) {
         ctx.command(`${config.Fcommand}/${entry.command} [filename]`, `发送${entry.command}音频`)
             .action(async ({ session }, filename) => {
                 try {
-                    const files = await getFileList(entry.filepath, config.recursiveSearch);
-                    let targetFile;
+                    const files = await getFileList(entry.filepath);
+                    if (!ctx.scope.isActive) return;
+                    let targetFile: string | undefined;
 
                     if (filename) {
                         let matchedFiles;
@@ -134,16 +100,17 @@ export function apply(ctx: Context, config: PluginConfig) {
                     }
 
                     if (targetFile) {
-                        if (targetFile.startsWith('http')) {
+                        if (/^https?:\/\//i.test(targetFile)) {
                             await session.send(h.audio(targetFile));
                         } else {
-                            await session.send(h.audio(`file:///${targetFile}`));
+                            await session.send(h.audio(pathToFileURL(targetFile).href));
                         }
                         loggerinfo(`发送文件: ${targetFile}`);
                     } else {
                         await session.send('未找到匹配的音频文件。');
                     }
                 } catch (e) {
+                    if (!ctx.scope.isActive) return;
                     ctx.logger.warn("发送失败：" + e.stack);
                     await session.send('发送音频文件时出现错误。');
                 }

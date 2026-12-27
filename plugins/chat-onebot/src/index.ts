@@ -133,7 +133,7 @@ export function apply(ctx: Context, config: Config) {
       proxyPath,
       reversePath,
       accessToken: config.accessToken,
-    }, (msg) => logInfo(msg))
+    }, (msg) => logInfo(msg), logger)
 
     ctx.console.addListener('chat-onebot/get-instances' as any, async () =>
       Array.from(activeInstances.values())

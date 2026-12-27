@@ -3,7 +3,8 @@ import path from 'node:path'
 
 import type { Context } from 'koishi'
 
-import { checkedPath, checkParents, contains, missing, withSnapshot } from './snapshot'
+import { checkedPath, checkParents, contains, missing, withSnapshot, type Snapshot } from './snapshot'
+import { copyChecked, isCompanion } from './copy'
 import type { Config } from './config'
 import type { PluginLogger } from './logger'
 
@@ -92,12 +93,15 @@ interface CopyOptions {
   storage: string
   backupDir: string
   signal?: AbortSignal
+  plan: Snapshot
 }
 
 async function copyEntry(source: string, target: string, options: CopyOptions): Promise<boolean> {
   options.signal?.throwIfAborted()
   const name = path.basename(source)
+  if (await isCompanion(source)) return false
   const stat = await fs.lstat(source)
+  const relative = path.relative(options.plan.next, target)
   // 不跟随软链接或目录联接，避免递归复制及越界。
   if (stat.isSymbolicLink() || name.toLowerCase() === '.git') return false
   const reserved = '.' + path.basename(options.backupDir)
@@ -108,6 +112,7 @@ async function copyEntry(source: string, target: string, options: CopyOptions): 
     if (IGNORED_DIRECTORY_NAMES.has(name)) return false
     if (contains(options.backupDir, source)) return false
     await fs.mkdir(target, { recursive: true })
+    options.plan.directories.add(relative)
     for (const entry of await fs.readdir(source)) {
       const child = path.join(source, entry)
       if (!path.relative(child, options.storage)) continue
@@ -117,7 +122,9 @@ async function copyEntry(source: string, target: string, options: CopyOptions): 
   }
   if (!stat.isFile() || IGNORED_FILE_NAMES.has(name)) return false
   await fs.mkdir(path.dirname(target), { recursive: true })
-  await fs.copyFile(source, target)
+  if (options.plan.files.has(relative)) return true
+  if (await copyChecked(source, target, options.signal)) options.plan.databases.add(relative)
+  options.plan.files.add(relative)
   return true
 }
 
@@ -132,10 +139,10 @@ export async function createLocalBackup(
   const base = await fs.realpath(ctx.baseDir)
   const files: string[] = []
   const skipped: string[] = []
-  const options = { storage, backupDir: await fs.realpath(backupDir), signal }
-
-  await withSnapshot(backupDir, logger, async next => {
-    for (const item of config.backupList) {
+  await withSnapshot(backupDir, logger, async plan => {
+    const options = { storage, backupDir: await fs.realpath(backupDir), signal, plan }
+    // 优先遍历父目录，避免重复备份嵌套配置。
+    for (const item of [...config.backupList].sort((a, b) => a.length - b.length)) {
       signal?.throwIfAborted()
       const relative = path.relative(ctx.baseDir, resolveSourcePath(ctx.baseDir, item))
       const source = path.join(base, relative)
@@ -153,7 +160,7 @@ export async function createLocalBackup(
         continue
       }
       if (files.some(file => contains(path.join(base, file), source))) continue
-      if (await copyEntry(source, path.join(next, relative), options)) {
+      if (await copyEntry(source, path.join(plan.next, relative), options)) {
         files.push(relative)
         logger.debug('已暂存', relative)
       } else {
@@ -161,6 +168,6 @@ export async function createLocalBackup(
       }
     }
     return files
-  }, signal)
+  }, signal, config.directoryMode === 'mirror')
   return { backupDir, files, skipped }
 }

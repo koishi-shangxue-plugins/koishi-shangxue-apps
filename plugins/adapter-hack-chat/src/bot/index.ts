@@ -102,7 +102,7 @@ export class HackChatBot extends Bot<Context, Config> {
   readonly baseNick: string
   private readonly rooms = new Map<string, RoomSnapshot>()
   private readonly members = new Map<string, Map<string, HackChatUser>>()
-  private readonly guildRequests = new Map<string, HackChatGuildRequest>()
+  private readonly guildRequests = new Map<string, { request: HackChatGuildRequest, cancel: () => void }>()
   private emptyRoomDispose: (() => void) | null = null
 
   constructor(ctx: Context, config: Config, logger?: HackChatLogger) {
@@ -132,6 +132,7 @@ export class HackChatBot extends Bot<Context, Config> {
   async stop() {
     this.clearEmptyRoomDispose()
     await Promise.all([...this.rooms.keys()].map((channel) => this.stopRoom(channel)))
+    for (const entry of this.guildRequests.values()) entry.cancel()
     this.guildRequests.clear()
     await super.stop()
   }
@@ -150,12 +151,13 @@ export class HackChatBot extends Bot<Context, Config> {
   }
 
   async handleGuildRequest(messageId: string, approve: boolean, comment?: string) {
-    const request = this.guildRequests.get(messageId)
-    if (!request) return
-    if (!approve) {
-      //  this.log.warn('拒绝入群邀请', request.inviteChannel, comment ?? '')
-      return
-    }
+    const pending = this.guildRequests.get(messageId)
+    if (!pending) return
+    // 先消费邀请，防止并发批准时重复进房。
+    pending.cancel()
+    this.guildRequests.delete(messageId)
+    if (!approve) return
+    const { request } = pending
     await this.startRoom(request.inviteChannel, true)
     this.dispatch(this.session({
       type: 'guild-added',
@@ -295,11 +297,24 @@ export class HackChatBot extends Bot<Context, Config> {
   }
 
   dispatchGuildRequest(request: HackChatGuildRequest) {
-    this.guildRequests.set(request.id, request)
+    const entries = this.guildRequests
+    entries.get(request.id)?.cancel()
+    entries.delete(request.id)
+    if (entries.size >= 256) {
+      const oldest = entries.keys().next().value
+      entries.get(oldest)?.cancel()
+      entries.delete(oldest)
+    }
+    const cancel = this.ctx.setTimeout(() => {
+      if (entries.get(request.id)?.request === request) entries.delete(request.id)
+    }, 15 * 60 * 1000)
+    entries.set(request.id, { request, cancel })
     const session = this.session(buildGuildRequestSession(this.selfId, this.platform, request, this.config.baseUrl))
     this.dispatch(session)
     if (this.config.autoAcceptGuildRequest) {
-      void this.handleGuildRequest(request.id, true)
+      void this.handleGuildRequest(request.id, true).catch(error => {
+        this.log.warn('自动接受邀请失败', request.inviteChannel, error)
+      })
     }
   }
 

@@ -3,7 +3,8 @@ import { Config, usage } from "./config";
 import { logInfo, logError, logInfoformat, replacePlaceholders } from "./utils";
 import { determineImagePath, getRandomEmojiHubCommand, listAllCommands, } from "./core";
 import { markdown, command_list_markdown, sendmarkdownMessage } from "./markdown";
-import { loadCanvasImageSource } from "./canvas-source";
+import { registerResources } from './resources';
+import { readImageSize } from "./canvas-source";
 import { registerLocalImageProxyRoute } from "./media-proxy";
 
 import { } from '@koishijs/assets';
@@ -23,20 +24,12 @@ export { Config, usage };
 
 export function apply(ctx: Context, config: Config) {
   const emojihub_bili_codecommand = config.emojihub_bili_command;
+  const resources = registerResources(ctx, config.downloadConcurrency ?? 4, logError);
   registerLocalImageProxyRoute(ctx);
   async function getLocalImageSize(canvasSource: string) {
     if (!ctx.canvas) throw new Error('canvas service not available');
     logInfo(config, `获取本地图片尺寸，canvasSource: ${canvasSource}`);
-    const canvasimage = await loadCanvasImageSource(ctx, canvasSource);
-    try {
-      // @ts-ignore
-      const width = canvasimage.naturalWidth || canvasimage.width;
-      // @ts-ignore
-      const height = canvasimage.naturalHeight || canvasimage.height;
-      return { width, height };
-    } finally {
-      await canvasimage.dispose();
-    }
+    return readImageSize(ctx, canvasSource);
   }
 
   async function resolveAssetsUrlForMarkdown(imageUrl: string, imagePath?: string) {
@@ -135,6 +128,7 @@ export function apply(ctx: Context, config: Config) {
           }
           const imageResult = await determineImagePath(source_url, config, session.channelId, command, ctx, local_picture_name);
 
+          if (resources.disposed) return;
           if (!imageResult.imageUrl) {
             await session.send(h.text(session.text(`commands.${emojihub_bili_codecommand}.messages.notfound_txt`, [command])));
             return;
@@ -169,6 +163,7 @@ export function apply(ctx: Context, config: Config) {
                 const formattedTime = imageResult.imageTime.toLocaleString('zh-CN', { year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).replace(/\//g, '-');
 
                 const imageBuffer = Buffer.from((await ctx.http.file(imageResult.imageUrl)).data);
+                if (resources.disposed) return;
                 const base64Data = imageBuffer.toString('base64');
 
                 const assetsUrl = `data:image/png;base64,${base64Data}`;
@@ -196,7 +191,7 @@ export function apply(ctx: Context, config: Config) {
               }
             }
 
-            if (config.deleteMsg) {
+            if (!resources.disposed && config.deleteMsg) {
               ctx.setTimeout(async () => {
                 try {
                   await session.bot.deleteMessage(session.channelId, message);
@@ -290,6 +285,7 @@ export function apply(ctx: Context, config: Config) {
             const emojiConfig = config.MoreEmojiHubList.find(({ command }) => command === randomCommand);
             if (emojiConfig) {
               const imageResult = await determineImagePath(emojiConfig.source_url, config, channelId, emojiConfig.command, ctx);
+              if (resources.disposed) return next();
               if (imageResult.imageUrl) {
                 try {
                   groupConfig.count = 0; // 重置消息计数
@@ -301,7 +297,7 @@ export function apply(ctx: Context, config: Config) {
                   }
                   let sentMessage = await session.send(message);
                   // 如果需要撤回消息
-                  if (config.deleteMsg) {
+                  if (!resources.disposed && config.deleteMsg) {
                     ctx.setTimeout(async () => {
                       try {
                         await session.bot.deleteMessage(session.channelId, sentMessage[0]);
@@ -368,8 +364,8 @@ export function apply(ctx: Context, config: Config) {
 
         // 如果存在配置，设置定时任务
         if (groupConfig) {
-          ctx.inject(['cron'], (ctx) => {
-            ctx.cron(groupConfig.cronTime, async () => {
+          ctx.inject(['cron'], (cronCtx) => {
+            cronCtx.cron(groupConfig.cronTime, async () => {
               const randomNumber = Math.random();
               // 触发概率判断
               if (randomNumber <= config.triggerprobability) {
@@ -379,6 +375,7 @@ export function apply(ctx: Context, config: Config) {
                 const emojiConfig = config.MoreEmojiHubList.find(({ command }) => command === randomCommand);
                 if (emojiConfig) {
                   const imageResult = await determineImagePath(emojiConfig.source_url, config, channelId, emojiConfig.command, ctx);
+                  if (resources.disposed || !cronCtx.scope.isActive) return;
                   if (imageResult.imageUrl) {
                     try {
                       let message;
@@ -397,8 +394,8 @@ export function apply(ctx: Context, config: Config) {
                       }
 
                       // 如果需要撤回消息
-                      if (config.deleteMsg) {
-                        ctx.setTimeout(async () => {
+                      if (!resources.disposed && cronCtx.scope.isActive && config.deleteMsg) {
+                        cronCtx.setTimeout(async () => {
                           try {
                             await bot.deleteMessage(channelId, message);
                           } catch (error) {

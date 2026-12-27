@@ -43,9 +43,9 @@ function validateToken(request: IncomingMessage, token: string, logger: Logger, 
 export function setupWsBridge(
   ctx: Context,
   config: WsBridgeConfig,
-  logInfo: (msg: string) => void
+  logInfo: (msg: string) => void,
+  logger: Logger,
 ): void {
-  const logger = ctx.logger('chat-onebot')
 
   if (config.wsMode === 'none') {
     logInfo('WS桥接: 未启用')
@@ -71,25 +71,48 @@ function setupForwardBridge(
   logger.info(`[WS桥接] WebQQ 请连接到: ${baseUrl}${proxyPath}`)
   logger.info(`[WS桥接] 将代理至协议端: ${config.protocolEndpoint}`)
 
+  const active = new Set<() => void>()
   const layer = ctx.server.ws(proxyPath, (webqqSocket, request) => {
     if (config.accessToken && !validateToken(request, config.accessToken, logger, webqqSocket)) return
     logInfo('WebQQ 已连接到代理端点，正在连接协议端...')
 
     const pendingMessages: Array<{ data: RawData; isBinary: boolean }> = []
-    let ready = false
-
-    const bufferHandler: MessageHandler = (data, isBinary) => {
-      if (!ready) pendingMessages.push({ data, isBinary })
-    }
-    webqqSocket.on('message', bufferHandler)
-
+    let queuedBytes = 0
+    let closed = false
     const protocolWs = ctx.http.ws(config.protocolEndpoint!, config.protocolToken
       ? { headers: { Authorization: `Bearer ${config.protocolToken}` } }
       : undefined)
 
+    // 握手期间限制缓存，超时、断线与卸载共用清理入口。
+    const stop = (code = 1001, reason = '连接已结束') => {
+      if (closed) return
+      closed = true
+      active.delete(dispose)
+      cancelTimeout()
+      pendingMessages.length = 0
+      webqqSocket.off('message', bufferHandler)
+      webqqSocket.off('message', forward)
+      if (webqqSocket.readyState === WS_OPEN) webqqSocket.close(code, reason)
+      if (protocolWs.readyState <= WS_OPEN) protocolWs.close()
+    }
+    const dispose = () => stop()
+    const cancelTimeout = ctx.setTimeout(() => stop(1011, '连接协议端超时'), 15000)
+    const bufferHandler: MessageHandler = (data, isBinary) => {
+      queuedBytes += Array.isArray(data) ? data.reduce((n, b) => n + b.byteLength, 0) : data.byteLength
+      if (pendingMessages.length >= 128 || queuedBytes > 4 * 1024 * 1024) return stop(1009, '等待转发的消息过多')
+      pendingMessages.push({ data, isBinary })
+    }
+    const forward: MessageHandler = (data, isBinary) => {
+      if (!closed && protocolWs.readyState === WS_OPEN) protocolWs.send(prepareForward(data, isBinary))
+    }
+    active.add(dispose)
+    webqqSocket.on('message', bufferHandler)
+    webqqSocket.once('close', dispose)
+    webqqSocket.once('error', dispose)
     protocolWs.addEventListener('open', () => {
+      if (closed) return protocolWs.close()
+      cancelTimeout()
       logInfo(`协议端连接已建立，转发缓冲消息 ${pendingMessages.length} 条`)
-      ready = true
       webqqSocket.off('message', bufferHandler)
 
       for (const { data, isBinary } of pendingMessages) {
@@ -97,36 +120,25 @@ function setupForwardBridge(
       }
       pendingMessages.length = 0
 
-      webqqSocket.on('message', (data: RawData, isBinary: boolean) => {
-        if (protocolWs.readyState === WS_OPEN) {
-          protocolWs.send(prepareForward(data, isBinary))
-        }
-      })
-
+      webqqSocket.on('message', forward)
       protocolWs.addEventListener('message', (event) => {
-        if (webqqSocket.readyState === 1) {
+        if (!closed && webqqSocket.readyState === 1) {
           webqqSocket.send(event.data)
         }
       })
     })
 
     protocolWs.addEventListener('error', () => {
+      if (closed) return
       logger.error('[WS桥接] 连接协议端失败')
-      webqqSocket.close(1011, '协议端连接失败')
+      stop(1011, '协议端连接失败')
     })
 
-    protocolWs.addEventListener('close', () => {
-      logInfo('协议端连接已断开，关闭 WebQQ 连接')
-      webqqSocket.close(1001, '协议端已断开')
-    })
-
-    webqqSocket.once('close', () => {
-      logInfo('WebQQ 已断开，关闭协议端连接')
-      protocolWs.close()
-    })
+    protocolWs.addEventListener('close', dispose)
   })
 
   ctx.on('dispose', () => {
+    for (const dispose of active) dispose()
     logInfo('WS桥接（正向模式）已停止')
     layer.close()
   })
@@ -179,13 +191,17 @@ function setupReverseBridge(
     if (protocolSocket) {
       logger.warn('[WS桥接] 已有协议端连接，断开旧连接')
       clearBridge()
-      protocolSocket.close(1001, '新连接已建立')
+      const previous = protocolSocket
+      protocolSocket = null
+      previous.close(1001, '新连接已建立')
     }
 
     logInfo('协议端已连接（反向 WS）')
     protocolSocket = socket
 
     socket.once('close', () => {
+      // 旧连接的延迟 close 不应拆除新桥接。
+      if (socket !== protocolSocket) return
       logInfo('协议端连接已断开')
       clearBridge()
       protocolSocket = null
@@ -202,13 +218,16 @@ function setupReverseBridge(
     if (config.accessToken && !validateToken(request, config.accessToken, logger, socket)) return
     if (webqqSocket) {
       clearBridge()
-      webqqSocket.close(1001, '新连接已建立')
+      const previous = webqqSocket
+      webqqSocket = null
+      previous.close(1001, '新连接已建立')
     }
 
     logInfo('WebQQ 已连接到代理端点')
     webqqSocket = socket
 
     socket.once('close', () => {
+      if (socket !== webqqSocket) return
       logInfo('WebQQ 已断开')
       clearBridge()
       webqqSocket = null

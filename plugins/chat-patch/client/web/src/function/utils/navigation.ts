@@ -1,6 +1,8 @@
 import FileDownloader from 'js-file-downloader';
 import { Logger, PopInfo } from '../../function/base';
-import { Connector, loadChatHistoryFromCache, refreshAllBots } from '../../function/connect';
+import { localAnchor, mergeHistory } from '../history-page'
+import { loadChatHistoryPage } from '../chat-history'
+import { Connector, refreshAllBots } from '../../function/connect';
 import { BaseChatInfoElem } from '../../function/elements/information';
 import { useAuthStore } from '../../state/auth';
 import { useContactStore } from '../../state/contact';
@@ -95,6 +97,7 @@ export async function loadHistory(info: BaseChatInfoElem) {
                 chatStore.chatInfo.show.channel_id,
             )
     }
+    uiStore.historyPaging = { initializing: true }
     uiStore.nowGetHistory = false
     uiStore.historyBeforeTime = undefined
     uiStore.canLoadHistory = true
@@ -116,47 +119,30 @@ export async function loadHistory(info: BaseChatInfoElem) {
             channelId,
             20,
         )
-        if (localMsgs.length > 0 && !isStale()) {
+        if (isStale()) return
+        uiStore.historyPaging.local = localMsgs.length === 20 ? localAnchor(localMsgs[0]) : null
+        if (localMsgs.length > 0) {
             chatStore.messageList = localMsgs
         }
     }
     if (isStale()) return
     try {
-        const cachedMessages = await loadChatHistoryFromCache({
+        const page = await loadChatHistoryPage({
             platform: String(authStore.loginInfo.platform ?? ''),
             selfId: String(authStore.loginInfo.uin ?? ''),
             channelId,
             limit: HISTORY_INITIAL_LIMIT,
         })
         if (isStale()) return
-        if (cachedMessages.length > 0) {
-            const mergedMap = new Map<string, any>()
-            for (const msg of chatStore.messageList) {
-                const id = String(msg?.message_id ?? msg?.fake_message_id ?? '')
-                if (id && !mergedMap.has(id)) mergedMap.set(id, msg)
-            }
-            for (const msg of cachedMessages) {
-                const id = String(msg?.message_id ?? msg?.fake_message_id ?? '')
-                if (id && !mergedMap.has(id)) mergedMap.set(id, msg)
-            }
-            const merged = [...mergedMap.values()]
-            merged.sort((a, b) => {
-                const timeA = Number(a?.local_time ?? a?.timestamp_ms ?? a?.time_ms ?? 0)
-                    || Number(a?.time ? Number(a.time) * 1000 : 0)
-                const timeB = Number(b?.local_time ?? b?.timestamp_ms ?? b?.time_ms ?? 0)
-                    || Number(b?.time ? Number(b.time) * 1000 : 0)
-                if (timeA && timeB && timeA !== timeB) return timeA - timeB
-                const seqA = Number(a?.message_seq ?? a?.seq_id ?? a?.seq ?? 0)
-                const seqB = Number(b?.message_seq ?? b?.seq_id ?? b?.seq ?? 0)
-                if (Number.isFinite(seqA) && Number.isFinite(seqB) && seqA !== seqB) {
-                    return seqA - seqB
-                }
-                return 0
-            })
-            chatStore.messageList = merged.slice(-HISTORY_INITIAL_LIMIT)
+        uiStore.historyPaging.cursor = page.cursor
+        if (page.messages.length) {
+            // 限制旧会话预览的数量，保留完整首屏，避免合并后裁掉游标边界。
+            chatStore.messageList = mergeHistory(chatStore.messageList.slice(-HISTORY_INITIAL_LIMIT), page.messages)
         }
     } catch (error) {
         logger.error(error as Error, '[LocalHistory] 加载聊天记录缓存失败')
+    } finally {
+        if (!isStale()) uiStore.historyPaging.initializing = false
     }
 }
 

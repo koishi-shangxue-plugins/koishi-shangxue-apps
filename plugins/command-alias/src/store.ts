@@ -11,10 +11,27 @@ export interface AliasEntry {
 export class AliasStore {
   private entries = new Map<string, Map<string, string[]>>()
 
+  private pending = new Map<string, Promise<string>>()
+  private stopped = false
+
+  // 按群排队，将查重、写库与更新缓存放在同一操作内。
+  private enqueue(key: string, action: () => Promise<string>) {
+    const task = Promise.resolve(this.pending.get(key)).catch(() => '').then(() => this.stopped ? '插件已停用' : action())
+    this.pending.set(key, task)
+    return task.finally(() => {
+      if (this.pending.get(key) === task) this.pending.delete(key)
+    })
+  }
+
   constructor(
     private readonly ctx: Context,
     private readonly logger: PluginLogger,
   ) {
+    ctx.on('dispose', async () => {
+      this.stopped = true
+      await Promise.allSettled(this.pending.values())
+      this.entries.clear()
+    })
     this.ctx.model.extend(TABLE_NAME, {
       id: 'unsigned',
       platform: 'string',
@@ -28,7 +45,7 @@ export class AliasStore {
   }
 
   private getKey(platform: string, groupId: string): string {
-    return `${platform}:${groupId}`
+    return JSON.stringify([platform, groupId])
   }
 
   list(platform: string, groupId: string): AliasEntry[] {
@@ -44,12 +61,13 @@ export class AliasStore {
   }
 
   resolveAll(platform: string, groupId: string, alias: string): string[] {
-    return this.entries.get(this.getKey(platform, groupId))?.get(alias) ?? []
+    return this.entries.get(this.getKey(platform, groupId))?.get(alias)?.slice() ?? []
   }
 
   async load(): Promise<void> {
     try {
       const rows = await this.ctx.database.get(TABLE_NAME, {})
+      if (this.stopped) return
       const grouped = new Map<string, Map<string, string[]>>()
 
       for (const row of rows) {
@@ -69,7 +87,11 @@ export class AliasStore {
     }
   }
 
-  async add(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
+  add(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
+    return this.enqueue(this.getKey(platform, groupId), () => this.addBinding(platform, groupId, rawCommand, alias))
+  }
+
+  private async addBinding(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
     const key = this.getKey(platform, groupId)
     const group = this.entries.get(key) ?? new Map<string, string[]>()
 
@@ -79,7 +101,10 @@ export class AliasStore {
     }
 
     try {
-      await this.ctx.database.create(TABLE_NAME, { platform, groupId, rawCommand, alias })
+      const binding = { platform, groupId, rawCommand, alias }
+      if (!(await this.ctx.database.get(TABLE_NAME, binding, ['id'])).length) {
+        await this.ctx.database.create(TABLE_NAME, binding)
+      }
       rawCommands.push(rawCommand)
       group.set(alias, rawCommands)
       this.entries.set(key, group)
@@ -90,7 +115,11 @@ export class AliasStore {
     }
   }
 
-  async remove(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
+  remove(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
+    return this.enqueue(this.getKey(platform, groupId), () => this.removeBinding(platform, groupId, rawCommand, alias))
+  }
+
+  private async removeBinding(platform: string, groupId: string, rawCommand: string, alias: string): Promise<string> {
     const key = this.getKey(platform, groupId)
     const group = this.entries.get(key)
     const rawCommands = group?.get(alias)
@@ -101,7 +130,8 @@ export class AliasStore {
 
     try {
       await this.ctx.database.remove(TABLE_NAME, { platform, groupId, alias, rawCommand })
-      rawCommands.splice(rawCommands.indexOf(rawCommand), 1)
+      const index = rawCommands.indexOf(rawCommand)
+      if (index >= 0) rawCommands.splice(index, 1)
       if (rawCommands.length === 0) {
         group.delete(alias)
       } else {

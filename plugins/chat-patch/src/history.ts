@@ -36,9 +36,12 @@ function selfMessageKey(record: SelfMessageRecord): string {
 }
 
 type RecordData = MessageRecord | SelfMessageRecord
-interface Entry {
+export interface HistoryCursor {
   key: string
   time: number
+}
+
+interface Entry extends HistoryCursor {
   self: boolean
   messageId: string
   forwardId?: string
@@ -61,8 +64,19 @@ function describe(key: string, record: RecordData): Entry {
   }
 }
 
-function compare(a: Entry, b: Entry) {
+function compare(a: HistoryCursor, b: HistoryCursor) {
   return a.time - b.time || (a.key === b.key ? 0 : a.key < b.key ? -1 : 1)
+}
+
+// 写入与翻页共用同一排序边界，同毫秒的消息按存储键区分。
+function lowerBound(rows: Entry[], cursor: HistoryCursor) {
+  let left = 0, right = rows.length
+  while (left < right) {
+    const mid = (left + right) >>> 1
+    if (compare(rows[mid], cursor) < 0) left = mid + 1
+    else right = mid
+  }
+  return left
 }
 
 // 只保留键与查找字段，消息正文仍由 LevelDB 管理。
@@ -175,25 +189,33 @@ export class History {
       rows.splice(rows.indexOf(row), 1)
       this.index(row, false)
     }
-    let left = 0, right = rows.length
-    while (left < right) {
-      const mid = (left + right) >>> 1
-      if (compare(rows[mid], entry) < 0) left = mid + 1
-      else right = mid
-    }
-    rows.splice(left, 0, entry)
+    rows.splice(lowerBound(rows, entry), 0, entry)
     this.channels.set(entry.channel, rows)
     this.index(entry, true)
   }
 
-  async list(platform: string, selfId: string, channelId: string, before: number, limit: number, self: boolean) {
+  async page(platform: string, selfId: string, channelId: string, cursor: HistoryCursor, limit: number, self?: boolean) {
     const rows = this.channels.get(messagePrefix(platform, selfId, channelId)) ?? []
-    const results: Promise<string>[] = []
-    for (let i = rows.length - 1; i >= 0 && results.length < limit; i--) {
-      const row = rows[i]
-      if (row.self === self && row.time < before) results.push(this.db.get(row.key))
+    const selected: Entry[] = []
+    let index = lowerBound(rows, cursor)
+    // 一次读取收发两类消息，额外探测一条索引判断是否还有下一页。
+    while (index > 0 && selected.length <= limit) {
+      const row = rows[--index]
+      if (self === undefined || row.self === self) selected.push(row)
     }
-    return Promise.all(results)
+    const hasMore = selected.length > limit
+    if (hasMore) selected.pop()
+    const oldest = selected[selected.length - 1]
+    const nextCursor = hasMore && oldest ? { time: oldest.time, key: oldest.key } : null
+    const entries = await Promise.all(selected.map(async ({ key, time, self }) => ({
+      key, time, self, value: await this.db.get(key),
+    })))
+    return { entries, nextCursor }
+  }
+
+  async list(platform: string, selfId: string, channelId: string, before: number, limit: number, self: boolean) {
+    const page = await this.page(platform, selfId, channelId, { time: before, key: '' }, limit, self)
+    return page.entries.map(row => row.value)
   }
 
   async patch(platform: string, selfId: string, channelId: string, id: string, self: boolean, patch: Partial<SelfMessageRecord>) {

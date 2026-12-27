@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-auto-config-on-install",
   "description": "安装插件后自动创建一份 Koishi 配置",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "main": "lib/index.js",
   "typings": "lib/index.d.ts",
   "files": [

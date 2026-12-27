@@ -175,8 +175,8 @@ export class BilibiliApi {
 
   // 按模板变量需要下载视频，超过大小上限时中止并返回 null
   async downloadVideo(url: string, maxSizeMB: number): Promise<{ data: Buffer; type: string } | null> {
-    const controller = new AbortController()
-    const clearTimer = this.ctx.setTimeout(() => controller.abort(), 120000)
+    const request = this.requestManager.track(120000)
+    if (!request) return null
     const maxBytes = maxSizeMB > 0 ? maxSizeMB * 1024 * 1024 : 0
     try {
       const response = await fetch(url, {
@@ -185,7 +185,7 @@ export class BilibiliApi {
           'Referer': 'https://www.bilibili.com/',
           'Accept': 'video/*,*/*;q=0.8',
         },
-        signal: controller.signal,
+        signal: request.signal,
       })
       if (!response.ok) {
         this.logger.warn(`下载视频失败：HTTP ${response.status}`)
@@ -210,7 +210,7 @@ export class BilibiliApi {
       this.logger.warn('下载视频失败', error)
       return null
     } finally {
-      clearTimer()
+      request.release()
     }
   }
 
@@ -243,8 +243,8 @@ export class BilibiliApi {
 
   // 短链重定向使用原生 fetch 手动读取 Location，避免额外依赖
   async resolveShortLink(host: string, code: string): Promise<string | null> {
-    const controller = new AbortController()
-    const clearTimer = this.ctx.setTimeout(() => controller.abort(), 10000)
+    const request = this.requestManager.track(10000)
+    if (!request) return null
     try {
       const response = await fetch(`https://${host}/${code}`, {
         redirect: 'manual',
@@ -253,7 +253,7 @@ export class BilibiliApi {
           'Referer': 'https://www.bilibili.com/',
           'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
         },
-        signal: controller.signal,
+        signal: request.signal,
       })
       if (response.status >= 300 && response.status < 400) {
         const location = response.headers.get('location')
@@ -266,7 +266,7 @@ export class BilibiliApi {
       this.logger.debug('短链解析失败', error)
       return null
     } finally {
-      clearTimer()
+      request.release()
     }
   }
 }

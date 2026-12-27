@@ -67,6 +67,23 @@ export class RequestManager {
     this.activeControllers.clear()
   }
 
+  // 下载和短链也由同一个实例取消，超时覆盖响应正文读取。
+  track(timeoutMs: number) {
+    if (this.disposed) return
+    const controller = new AbortController()
+    const cancel = this.ctx.setTimeout(() => controller.abort(), timeoutMs)
+    this.activeControllers.set(controller, cancel)
+    return {
+      signal: controller.signal,
+      release: () => {
+        if (this.activeControllers.delete(controller)) {
+          cancel()
+          controller.abort()
+        }
+      },
+    }
+  }
+
   // 按配置创建直连、代理或并行请求，并返回第一个可解析结果
   async request<T>(
     targetUrl: string,

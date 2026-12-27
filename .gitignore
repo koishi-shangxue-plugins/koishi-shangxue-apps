@@ -29,10 +29,6 @@ yarn-error.log
 *.njsproj
 *.sln
 plugins/*/node_modules/*
-!plugins/koishi-plugin-vscode-blockly/lib/
-plugins/koishi-plugin-vscode-blockly/lib/*
-!plugins/koishi-plugin-vscode-blockly/lib/index.js
-!plugins/koishi-plugin-vscode-blockly/lib/index.d.ts
 plugins/dialogue-webui/keyword-dialogue/*
 plugins/universal-translation/lib/*
 plugins/steam-friend-status-fork/temp.html

@@ -41,6 +41,7 @@ async function toAssetsElements(
   ctx: Context,
   element: h,
   localPath: string,
+  cache: Map<string, string>,
   logger: PluginLogger,
 ): Promise<h[] | null> {
   if (!ctx.assets) {
@@ -54,7 +55,10 @@ async function toAssetsElements(
   try {
     const fileUrl = /^file:\/\//i.test(ref.source) ? ref.source : pathToFileURL(localPath).href
     const sourceElement = h(element.type, { ...element.attrs, src: fileUrl, [ref.key]: fileUrl })
-    const transformed = await ctx.assets.transform(sourceElement.toString())
+    // 缓存只保留到本次消息处理结束。
+    const input = sourceElement.toString()
+    const transformed = cache.get(input) ?? await ctx.assets.transform(input)
+    cache.set(input, transformed)
     logger.debug(`assets 转换输入: ${fileUrl}`)
     logger.debug(`assets 转换结果: ${transformed.slice(0, 200)}`)
     const parsed = h.parse(transformed)
@@ -82,6 +86,8 @@ async function toAssetsElements(
 
 interface TransformState {
   changed: boolean
+  assets: Map<string, string>
+  base64: Map<string, string | null>
 }
 
 /** 递归遍历消息元素，转换其中的本地媒体文件 */
@@ -104,7 +110,7 @@ async function transformElements(
 
         // 默认 assets 服务只处理 img/audio/video，文件元素回退为 base64
         if (config.mode === 'assets' && assetsSupportedTypes.has(element.type)) {
-          const replaced = await toAssetsElements(ctx, element, localPath, logger)
+          const replaced = await toAssetsElements(ctx, element, localPath, state.assets, logger)
           if (replaced) {
             elements.splice(index, 1, ...replaced)
             index += replaced.length - 1
@@ -113,7 +119,10 @@ async function transformElements(
             continue
           }
         } else {
-          const dataUrl = await toBase64Source(ctx, localPath, logger)
+          if (!state.base64.has(localPath)) {
+            state.base64.set(localPath, await toBase64Source(ctx, localPath, logger))
+          }
+          const dataUrl = state.base64.get(localPath)
           if (dataUrl) {
             element.attrs[ref.key] = dataUrl
             state.changed = true
@@ -138,7 +147,7 @@ export async function transformBeforeSend(
 
   try {
     const elements = h.parse(session.content)
-    const state: TransformState = { changed: false }
+    const state: TransformState = { changed: false, assets: new Map(), base64: new Map() }
     await transformElements(ctx, config, elements, state, logger)
 
     if (state.changed) {

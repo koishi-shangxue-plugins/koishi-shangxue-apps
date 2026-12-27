@@ -24,6 +24,7 @@ export function apply(ctx: Context, config: PluginConfig) {
 
   ctx.on('ready', async () => {
     await store.load()
+    if (!ctx.scope.isActive) return
     registerCommands(ctx, config, store, logger)
     registerAliasMiddleware(ctx, config, store, logger)
   })

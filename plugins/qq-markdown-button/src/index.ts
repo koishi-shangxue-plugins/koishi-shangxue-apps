@@ -5,6 +5,7 @@ import { ensureTemplateFiles, resolveBaseDir } from './files'
 import { createLogger } from './logger'
 import { getButtonData, getInteractionId, isSupportedPlatform } from './session'
 import { sendMenuSequence } from './sender'
+import { TemplateCache } from './template'
 import { setupTemplateCatalog } from './template-catalog'
 import type { Config as PluginConfig } from './types'
 
@@ -28,9 +29,11 @@ export function apply(ctx: Context, config: PluginConfig) {
     logger.error('初始化模板文件时出错', error)
   }
 
+  const cache = new TemplateCache()
   const disposeTemplateCatalog = setupTemplateCatalog(ctx, baseDir, logger)
   ctx.effect(() => {
     return () => {
+      cache.dispose()
       disposeTemplateCatalog()
     }
   })
@@ -78,7 +81,7 @@ export function apply(ctx: Context, config: PluginConfig) {
           config,
           args,
           interactionId: getInteractionId(session),
-        }, logger)
+        }, logger, cache)
       } catch (error) {
         logger.error('处理指令时出错', error)
       }

@@ -14,7 +14,7 @@ import { ContactCacheService } from './cache'
 import { ChatDatabase } from './database'
 import { MediaManager } from './media'
 import { PluginLogger } from './logger'
-import { ContactCacheItem, MessageRecord, SelfMessagePayload, SelfMessageRecord } from './types'
+import { ContactCacheItem, SelfMessagePayload, SelfMessageRecord } from './types'
 import { registerWebErrorFilter } from './web-error-filter'
 import { getForwardNodes, type ForwardApi } from './forward'
 
@@ -107,24 +107,11 @@ export function registerWeb(
     return String(value)
   }
 
-  const historyChannelCandidates = (channelId: string): string[] => {
-    return channelId ? [channelId] : []
-  }
-
-  const messageSortTime = (item: MessageRecord): number => {
-    const timestampMs = Number(item.timestampMs ?? 0)
-    if (timestampMs > 0) return timestampMs > 1e12 ? timestampMs : timestampMs * 1000
-    const timestamp = Number(item.timestamp ?? 0)
-    if (timestamp > 0) return timestamp * 1000
-    return Number(item.receivedAt ?? 0)
-  }
-
-  const selfMessageSortTime = (item: SelfMessageRecord): number => {
-    const timestampMs = Number(item.timestampMs ?? item.sentAt ?? 0)
-    if (timestampMs > 0) return timestampMs > 1e12 ? timestampMs : timestampMs * 1000
-    const timestamp = Number(item.timestamp ?? 0)
-    if (timestamp > 0) return timestamp * 1000
-    return item.sentAt
+  // 旧客户端仅传时间时仍严格排除该时刻，新客户端附带同一时刻的边界键。
+  const historyCursor = (query: { beforeTime?: unknown; beforeKey?: unknown }) => {
+    const time = Number(query.beforeTime)
+    const key = typeof query.beforeKey === 'string' ? query.beforeKey : ''
+    return { time: Number.isFinite(time) && (time > 0 || (time === 0 && key)) ? time : Infinity, key }
   }
 
   const mimeToExt: Record<string, string> = {
@@ -363,60 +350,7 @@ export function registerWeb(
       Math.max(1, Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.floor(parsedLimit) : defaultLimit),
       config.maxMessagesPerChannel,
     )
-    const beforeTime = Number(koa.query.beforeTime ?? 0)
-    const queryMessages = async (cid: string) => {
-      return Number.isFinite(beforeTime) && beforeTime > 0
-        ? database.listMessagesBefore(platform, selfId, cid, beforeTime, limit)
-        : database.listMessages(platform, selfId, cid, limit)
-    }
-    let messages: Awaited<ReturnType<typeof queryMessages>> = []
-    for (const candidate of historyChannelCandidates(channelId)) {
-      messages = await queryMessages(candidate)
-      if (messages.length) break
-    }
-    let selfMessages: SelfMessageRecord[] = []
-    const querySelfMessages = async (cid: string): Promise<SelfMessageRecord[]> => {
-      return Number.isFinite(beforeTime) && beforeTime > 0
-        ? database.listSelfMessagesBefore(platform, selfId, cid, beforeTime, limit)
-        : database.listSelfMessages(platform, selfId, cid, limit)
-    }
-    for (const candidate of historyChannelCandidates(channelId)) {
-      selfMessages = await querySelfMessages(candidate)
-      if (selfMessages.length) break
-    }
-    // 统一按本地收到时间排序，避免平台时间不准导致顺序颠倒
-    messages.sort((a, b) => {
-      const timeA = messageSortTime(a)
-      const timeB = messageSortTime(b)
-      return timeA - timeB
-    })
-    selfMessages.sort((a, b) => selfMessageSortTime(a) - selfMessageSortTime(b))
-    // 合并两条记录流后只返回 limit 条，保证前端分页/结束判断不会因自消息被放大
-    const combined: Array<{
-      kind: 'message' | 'self'
-      time: number
-      record: MessageRecord | SelfMessageRecord
-    }> = []
-    for (const item of messages) {
-      combined.push({
-        kind: 'message',
-        time: messageSortTime(item),
-        record: item,
-      })
-    }
-    for (const item of selfMessages) {
-      combined.push({ kind: 'self', time: selfMessageSortTime(item), record: item })
-    }
-    combined.sort((a, b) => a.time - b.time)
-    const capped = combined.slice(-limit)
-    koa.body = {
-      messages: capped
-        .filter((item) => item.kind === 'message')
-        .map((item) => item.record as MessageRecord),
-      selfMessages: capped
-        .filter((item) => item.kind === 'self')
-        .map((item) => item.record as SelfMessageRecord),
-    }
+    koa.body = await database.historyPage(platform, selfId, channelId, historyCursor(koa.query), limit)
   })
 
   ctx.server.get(`${config.basePath}/api/self-messages`, async (koa) => {
@@ -429,17 +363,9 @@ export function registerWeb(
       return
     }
     const parsedLimit = Number(koa.query.limit ?? config.historyPageSize)
-    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : config.historyPageSize
-    const beforeTime = Number(koa.query.beforeTime ?? 0)
-    let messages: SelfMessageRecord[] = []
-    for (const candidate of historyChannelCandidates(channelId)) {
-      messages = Number.isFinite(beforeTime) && beforeTime > 0
-        ? await database.listSelfMessagesBefore(platform, selfId, candidate, beforeTime, limit)
-        : await database.listSelfMessages(platform, selfId, candidate, limit)
-      if (messages.length) break
-    }
-    messages.sort((a, b) => selfMessageSortTime(a) - selfMessageSortTime(b))
-    koa.body = { messages }
+    const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? Math.max(1, Math.floor(parsedLimit)) : config.historyPageSize
+    const { selfMessages, nextCursor } = await database.historyPage(platform, selfId, channelId, historyCursor(koa.query), limit, true)
+    koa.body = { messages: selfMessages, nextCursor }
   })
 
   ctx.server.post(`${config.basePath}/api/self-messages`, async (koa) => {

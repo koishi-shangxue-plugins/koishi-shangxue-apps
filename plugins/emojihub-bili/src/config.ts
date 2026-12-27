@@ -107,6 +107,7 @@ export interface Config {
   nestedlist?: any;
   LocalSendNetworkPicturesList?: string;
   deletePictime?: number;
+  downloadConcurrency?: number;
   consoleinfo: boolean;
   allfileinfo?: boolean;
 }
@@ -274,6 +275,7 @@ export const Config = Schema.intersect([
   Schema.object({
     LocalSendNetworkPicturesList: Schema.string().role('textarea', { rows: [2, 4] }).description('将`下列指令`对应的内容下载至本地，作为本地图片发送<br>请使用逗号分隔指令').default("").experimental(),
     deletePictime: Schema.number().default(10).description('若干`秒`后 删除下载的本地临时文件').experimental(),
+    downloadConcurrency: Schema.number().min(1).max(16).step(1).default(4).description('同时下载的临时图片数量'),
     consoleinfo: Schema.boolean().default(false).description("日志调试模式`日常使用无需开启`"),
   }).description('调试选项'),
 

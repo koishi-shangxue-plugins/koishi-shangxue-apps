@@ -1,3 +1,4 @@
+import type { HistoryPaging } from '../function/history-page'
 import { BotMsgType } from '../function/elements/information'
 import { getInch } from '../function/utils/systemUtil'
 import { defineStore } from 'pinia'
@@ -5,6 +6,7 @@ import { ref, markRaw, defineAsyncComponent } from 'vue'
 
 export const useUIStore = defineStore('ui', () => {
     const openSideBar = ref(true)
+    const historyPaging = ref<HistoryPaging>({})
     const nowGetHistory = ref(false)
     const canLoadHistory = ref(true)
     const loadHistoryFail = ref(false)
@@ -44,6 +46,7 @@ export const useUIStore = defineStore('ui', () => {
 
     return {
         openSideBar,
+        historyPaging,
         nowGetHistory,
         canLoadHistory,
         loadHistoryFail,

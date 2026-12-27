@@ -1,4 +1,4 @@
-import fs from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import path from 'node:path'
 import { Session } from 'koishi'
 import { Config, MenuType } from './types'
@@ -99,16 +99,47 @@ function replacePlaceholders(
   return data
 }
 
-export function buildMenuMessage(
+// 缓存源文本，不缓存带有用户与消息信息的替换结果。
+export class TemplateCache {
+  private files = new Map<string, { stamp: string, content: Promise<string> }>()
+  private controller = new AbortController()
+
+  dispose() {
+    this.controller.abort()
+    this.files.clear()
+  }
+
+  get active() {
+    return !this.controller.signal.aborted
+  }
+
+  async read(filename: string) {
+    const info = await stat(filename)
+    const signal = this.controller.signal
+    signal.throwIfAborted()
+    const stamp = [info.ino, info.mtimeMs, info.ctimeMs, info.size].join(':')
+    const previous = this.files.get(filename)
+    if (previous?.stamp === stamp) return previous.content
+    const content = readFile(filename, { encoding: 'utf8', signal }).catch(error => {
+      if (this.files.get(filename)?.content === content) this.files.delete(filename)
+      throw error
+    })
+    this.files.set(filename, { stamp, content })
+    return content
+  }
+}
+
+export async function buildMenuMessage(
+  cache: TemplateCache,
   baseDir: string,
   templateRef: string,
   session: Session,
   config: Config,
   interactionId: string,
   args: string[],
-): unknown {
+): Promise<unknown> {
   const { jsonFilePath, markdownFilePath } = getTemplatePaths(baseDir, templateRef)
-  const rawJsonData = fs.readFileSync(jsonFilePath, 'utf-8')
+  const rawJsonData = await cache.read(jsonFilePath)
   const variables: Record<string, unknown> = {
     INTERACTION_CREATE: interactionId,
     session,
@@ -118,7 +149,7 @@ export function buildMenuMessage(
 
   if (markdownFilePath) {
     // 原生 markdown 先替换 md 文件中的占位符。
-    const markdownContent = fs.readFileSync(markdownFilePath, 'utf-8')
+    const markdownContent = await cache.read(markdownFilePath)
     variables.markdown = replacePlaceholders(markdownContent, variables, args)
   }
 

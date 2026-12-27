@@ -1,3 +1,4 @@
+import { compareHistory } from './history-page'
 import { buildMsgList, getMsgData, parseMsgList, updateBaseOnMsgList, sendMsgAppendInfo } from '../function/utils/msgUtil';
 import { normalizeForwardCard } from '../function/satori-model';
 import { getCachedUserAvatar, requestUserAvatar } from './connect';
@@ -240,6 +241,7 @@ function buildFallbackMessageKey(msg: any): string {
 }
 
 function compareMessageOrder(a: any, b: any): number {
+    if (a?.historyKey && b?.historyKey) return compareHistory(a, b)
     const localA = Number(a?.time_ms ?? a?.local_time ?? a?.timestamp_ms ?? 0)
     const localB = Number(b?.time_ms ?? b?.local_time ?? b?.timestamp_ms ?? 0)
     if (localA > 0 && localB > 0 && localA !== localB) {

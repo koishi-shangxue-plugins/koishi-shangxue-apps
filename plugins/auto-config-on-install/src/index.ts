@@ -41,28 +41,41 @@ function installConfig(ctx: Context, config: Config, installer: Installer) {
   }
   if (target.__autoConfigOnInstall) return
 
+  let stopped = false
   const originalInstall = installer.install
   const wrappedInstall = async (deps: Record<string, string>, forced?: boolean) => {
     const names = Object.keys(deps)
     const existing = await installer.getDeps()
     const code = await originalInstall.call(installer, deps, forced)
-    if (code !== 0) return code
+    if (code !== 0 || stopped) return code
 
+    // 安装后只读取一次依赖快照，整批变更统一写回。
+    const installed = config.includeWorkspaces ? undefined : await installer.getDeps()
+    const added: string[] = []
     for (const name of names) {
+      if (stopped) return code
       if (!deps[name]) continue
       if (existing[name]) continue
 
       const pluginName = getPluginName(name)
       if (!pluginName) continue
-      if (!config.includeWorkspaces && (await installer.getDeps())[name]?.workspace) continue
+      if (installed?.[name]?.workspace) continue
       if (hasConfig(loader.config.plugins, pluginName)) continue
 
       loader.config.plugins ||= {}
       const prefix = config.enable ? '' : '~'
       const key = `${prefix}${pluginName}:${Math.random().toString(36).slice(2, 8)}`
       loader.config.plugins[key] = {}
-      if (config.enable) await loader.reload(loader.entry, key, {})
+      added.push(key)
+    }
+    if (added.length) {
       await loader.writeConfig()
+      if (config.enable) {
+        for (const key of added) {
+          if (stopped) break
+          await loader.reload(loader.entry, key, {})
+        }
+      }
     }
 
     return code
@@ -72,6 +85,7 @@ function installConfig(ctx: Context, config: Config, installer: Installer) {
   installer.install = wrappedInstall
 
   ctx.on('dispose', () => {
+    stopped = true
     if (installer.install === wrappedInstall) {
       installer.install = originalInstall
       delete target.__autoConfigOnInstall

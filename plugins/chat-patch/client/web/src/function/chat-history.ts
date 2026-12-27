@@ -1,3 +1,4 @@
+import { compareHistory, historyTime, type HistoryCursor } from './history-page'
 import { getActiveBot, getBootstrap, getLogins, request } from './satori';
 import { satoriEventToOneBot } from './satori-model';
 import { buildForwardMessage } from './sender';
@@ -198,7 +199,7 @@ function selfMessageToOneBot(record: unknown): Record<string, unknown> | null {
   const channelId = getString(obj.channelId)
   const sentAt = Number(obj.sentAt ?? Date.now())
   const timestamp = Number(obj.timestamp) || Math.floor(sentAt / 1000)
-  const timestampMs = Number(obj.timestampMs ?? sentAt)
+  const timestampMs = Number(obj.historyTime ?? obj.timestampMs ?? sentAt)
   const messageId = getString(obj.messageId)
   const localId = getString(obj.id) || `self-${sentAt}`
   // 只按记录里的显式 channelType 判断，不根据频道 ID 前缀推断
@@ -291,6 +292,7 @@ function selfMessageToOneBot(record: unknown): Record<string, unknown> | null {
       target_id: selfId,
       sender: selfId,
     },
+    historyKey: getString(obj.historyKey),
     _from_self_cache: true,
   }
   if (obj.revoked === true) {
@@ -313,13 +315,21 @@ export async function clearAllCache(): Promise<boolean> {
   }
 }
 
-export async function loadChatHistoryFromCache(params: {
+interface CacheQuery {
   platform: string
   selfId: string
   channelId: string
   limit?: number
   beforeTimeMs?: number
-}): Promise<Record<string, unknown>[]> {
+  cursor?: HistoryCursor
+  signal?: AbortSignal
+}
+
+export async function loadChatHistoryFromCache(params: CacheQuery) {
+  return (await loadChatHistoryPage(params)).messages
+}
+
+export async function loadChatHistoryPage(params: CacheQuery) {
   const info = await getBootstrap()
   const basePath = info.basePath || '/chat-patch'
   const query = new URLSearchParams({
@@ -328,8 +338,13 @@ export async function loadChatHistoryFromCache(params: {
     channelId: params.channelId,
     limit: String(params.limit ?? 20),
   })
-  if (params.beforeTimeMs) query.set('beforeTime', String(params.beforeTimeMs))
-  const response = await fetch(`${location.origin}${basePath}/api/history?${query.toString()}`)
+  if (params.cursor) {
+    query.set('beforeTime', String(params.cursor.time))
+    query.set('beforeKey', params.cursor.key)
+  } else if (params.beforeTimeMs) {
+    query.set('beforeTime', String(params.beforeTimeMs))
+  }
+  const response = await fetch(`${location.origin}${basePath}/api/history?${query.toString()}`, { signal: params.signal })
   if (!response.ok) {
     throw new Error(`历史缓存 API 返回 ${response.status}`)
   }
@@ -343,7 +358,8 @@ export async function loadChatHistoryFromCache(params: {
     if (!msg || !msg.message_id) continue
     msg.self_id ||= params.selfId
     msg.channel_id ||= params.channelId
-    const rawTime = Number(recordObj.timestampMs ?? recordObj.timestamp ?? recordObj.receivedAt ?? 0)
+    msg.historyKey = getString(recordObj.historyKey)
+    const rawTime = Number(recordObj.historyTime ?? recordObj.timestampMs ?? recordObj.timestamp ?? recordObj.receivedAt ?? 0)
     const localTime = rawTime > 1e12 ? rawTime : rawTime * 1000
     if (localTime > 0) {
       msg.local_time = localTime
@@ -379,10 +395,15 @@ export async function loadChatHistoryFromCache(params: {
     existingIds.add(messageId)
     messages.push(msg)
   }
-  messages.sort((a, b) => {
-    const timeA = Number(a.local_time ?? a.timestamp_ms ?? a.time_ms ?? 0)
-    const timeB = Number(b.local_time ?? b.timestamp_ms ?? b.time_ms ?? 0)
-    return timeA - timeB
-  })
-  return messages
+  messages.sort(compareHistory)
+  const next = getObject(result.nextCursor)
+  let cursor: HistoryCursor | null = null
+  if (typeof next.key === 'string' && next.key && typeof next.time === 'number' && Number.isFinite(next.time)) {
+    cursor = { key: next.key, time: next.time }
+  } else if (!('nextCursor' in result) && messages.length >= (params.limit ?? 20)) {
+    // 兼容只返回两组消息数组的旧版服务端。
+    const time = historyTime(messages[0])
+    if (time > 0) cursor = { time, key: '' }
+  }
+  return { messages, cursor }
 }

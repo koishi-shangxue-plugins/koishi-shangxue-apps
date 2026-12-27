@@ -1,7 +1,9 @@
 import { computed, onBeforeUnmount, nextTick } from 'vue'
 import { scrollToMsg as scrollToRenderedMessage } from '../../function/utils/appUtil'
 import { PopInfo, PopType } from '../../function/base'
-import { Connector, loadChatHistoryFromCache } from '../../function/connect'
+import { Connector } from '../../function/connect'
+import { loadChatHistoryFromCache, loadChatHistoryPage } from '../../function/chat-history'
+import { localAnchor, mergeHistory } from '../../function/history-page'
 import { dbGetBefore, dbGetBeforeByTime } from '../../function/utils/localHistoryUtil'
 import type { ChatState } from './useChatState'
 
@@ -32,13 +34,7 @@ export function useChatLayout(state: ChatState, handlers: { closeMsgMenu: () => 
         return `${String(show.type ?? '')}:${String(show.id ?? '')}:${String(show.channel_id ?? '')}`
     }
 
-    function messageLocalTimeMs(item: any): number {
-        const local = Number(item?.local_time ?? item?.timestamp_ms ?? item?.time_ms ?? 0)
-        if (local) return local
-        const time = Number(item?.time ?? 0)
-        return Number.isFinite(time) && time > 0 ? time * 1000 : 0
-    }
-
+    const requests = new AbortController()
     let disposed = false
     async function refreshSelfHistory() {
         const id = props.chat.show.id
@@ -54,36 +50,17 @@ export function useChatLayout(state: ChatState, handlers: { closeMsgMenu: () => 
                 selfId: String(authStore.loginInfo.uin ?? ''),
                 channelId,
                 limit: HISTORY_INITIAL_LIMIT,
+                signal: requests.signal,
             })
         } catch {
             return
         }
         if (disposed || !cached.length || String(props.chat.show.id) !== String(id) || targetKey !== currentChatTargetKey()) return
 
-        const seen = new Set<string>()
-        const addSeen = (item: any) => {
-            const messageId = String(item?.message_id ?? '')
-            const fakeId = String(item?.fake_message_id ?? '')
-            if (messageId) seen.add(messageId)
-            if (fakeId) seen.add(fakeId)
+        const merged = mergeHistory(chatStore.messageList, cached)
+        if (merged.length > chatStore.messageList.length) {
+            chatStore.messageList.splice(0, chatStore.messageList.length, ...merged)
         }
-        const merged = [...chatStore.messageList]
-        for (const item of merged) addSeen(item)
-
-        let added = false
-        for (const item of cached) {
-            const messageId = String(item.message_id ?? '')
-            const fakeId = String(item.fake_message_id ?? '')
-            if ((messageId && seen.has(messageId)) || (fakeId && seen.has(fakeId))) continue
-            if (!messageId && !fakeId) continue
-            addSeen(item)
-            merged.push(item)
-            added = true
-        }
-        if (!added) return
-
-        merged.sort((a, b) => messageLocalTimeMs(a) - messageLocalTimeMs(b))
-        chatStore.messageList.splice(0, chatStore.messageList.length, ...merged)
     }
 
     function startSelfRefresh() {
@@ -93,6 +70,7 @@ export function useChatLayout(state: ChatState, handlers: { closeMsgMenu: () => 
 
     onBeforeUnmount(() => {
         disposed = true
+        requests.abort()
         chatPaddingAfterUpdate = []
         if (bottomFrame !== null) cancelAnimationFrame(bottomFrame)
         if (resizeMainInputFrame !== null) {
@@ -323,104 +301,75 @@ export function useChatLayout(state: ChatState, handlers: { closeMsgMenu: () => 
     }
 
     async function loadMoreHistory() {
-        if (
-            !uiStore.nowGetHistory &&
-            uiStore.canLoadHistory !== false
-        ) {
-            const firstMsg = props.list[0]
-            const firstMsgId = firstMsg.message_id
-            const firstMsgTime = Number(firstMsg?.time)
-            const targetKey = currentChatTargetKey()
-            const isStale = () => targetKey !== currentChatTargetKey()
-            const cacheBeforeTime = Number(
-                firstMsg?.local_time ?? firstMsg?.timestamp_ms ?? firstMsg?.time_ms ?? 0
-            ) || (Number.isFinite(firstMsgTime) ? firstMsgTime * 1000 : 0)
-            const useMixedHistory =
-                settingsStore.sysConfig.enable_local_history &&
-                settingsStore.sysConfig.mixed_load_messages !== false
-            uiStore.nowGetHistory = true
-            if (useMixedHistory && Number.isFinite(firstMsgTime)) {
-                uiStore.historyBeforeTime = firstMsgTime
-            } else {
-                uiStore.historyBeforeTime = undefined
-            }
-            uiStore.loadHistoryFail = false
-            if (isStale()) {
-                uiStore.nowGetHistory = false
-                return
-            }
-
-            const channelId = String(
-                chatStore.chatInfo.show.channel_id
-                ?? chatStore.chatInfo.show.id
-                ?? '',
-            )
-            if (useMixedHistory) {
-                let localMsgs: Record<string, unknown>[] = []
-                if (Number.isFinite(firstMsgTime)) {
-                    localMsgs = await dbGetBeforeByTime(
-                        authStore.loginInfo.uin,
-                        channelId,
-                        firstMsgTime,
-                        20,
-                    )
-                } else {
-                    localMsgs = await dbGetBefore(
-                        authStore.loginInfo.uin,
-                        channelId,
-                        firstMsgId,
-                        20,
-                    )
+        if (disposed || uiStore.historyPaging.initializing || uiStore.nowGetHistory || !uiStore.canLoadHistory || !props.list.length) return
+        const first = props.list[0]
+        const targetKey = currentChatTargetKey()
+        const paging = uiStore.historyPaging
+        const isStale = () => disposed || targetKey !== currentChatTargetKey() || paging !== uiStore.historyPaging
+        const channelId = String(chatStore.chatInfo.show.channel_id ?? chatStore.chatInfo.show.id ?? '')
+        const selfId = String(authStore.loginInfo.uin ?? '')
+        const mixed = settingsStore.sysConfig.enable_local_history && settingsStore.sysConfig.mixed_load_messages !== false
+        const anchor = localAnchor(first)
+        uiStore.historyBeforeTime = mixed && Number.isFinite(anchor.time) ? anchor.time : undefined
+        uiStore.nowGetHistory = true
+        uiStore.loadHistoryFail = false
+        try {
+            // 同一页可能全是本地已显示的消息，继续沿游标翻页直至出现新记录。
+            do {
+                const local = paging.local ?? anchor
+                const localMsgs = mixed && paging.local !== null
+                    ? await loadOlderLocal(selfId, channelId, local)
+                    : []
+                if (isStale()) return
+                const cursor = paging.cursor
+                const page = cursor === null ? null : await loadChatHistoryPage({
+                    platform: String(authStore.loginInfo.platform ?? ''),
+                    selfId,
+                    channelId,
+                    limit: HISTORY_PAGE_SIZE,
+                    cursor,
+                    signal: requests.signal,
+                }).catch(error => {
+                    // 网络故障仍展示已取到的本地页，不提前消费服务端游标。
+                    if (!localMsgs.length) throw error
+                    return undefined
+                })
+                if (isStale()) return
+                const next = page?.cursor
+                if (page !== undefined) {
+                    paging.cursor = next && (!cursor || next.time < cursor.time || (next.time === cursor.time && next.key < cursor.key))
+                        ? next : null
                 }
-                if (isStale()) {
-                    uiStore.nowGetHistory = false
-                    return
-                }
-                if (localMsgs.length > 0) {
-                    const existingIds = new Set(chatStore.messageList.map((m) => String(m.message_id ?? '')))
-                    const addList = localMsgs.filter((m) => {
-                        const msgId = String(m?.message_id ?? '')
-                        return msgId.length === 0 || !existingIds.has(msgId)
-                    })
-                    if (addList.length > 0) {
-                        chatStore.messageList.splice(0, 0, ...addList)
+                const nextLocal = localMsgs.length === 20 ? localAnchor(localMsgs[0]) : null
+                paging.local = nextLocal && nextLocal.id !== local.id ? nextLocal : null
+                uiStore.canLoadHistory = page === undefined || !!(paging.cursor || paging.local)
+                const current = chatStore.messageList
+                const merged = mergeHistory(current, [...(page?.messages ?? []), ...localMsgs])
+                if (merged.length > current.length) {
+                    current.splice(0, current.length, ...merged)
+                    if (localMsgs.length) {
+                        const gaps = detectSeqGaps([...localMsgs, first])
+                        if (gaps.length) fillSeqGaps(gaps)
                     }
-                    const boundary = props.list[addList.length] ?? props.list[addList.length - 1]
-                    const seqGapAnchors = detectSeqGaps([...addList, boundary])
-                    if (seqGapAnchors.length > 0) {
-                        fillSeqGaps(seqGapAnchors)
-                    }
+                    break
                 }
-            }
-            if (isStale()) {
-                uiStore.nowGetHistory = false
-                return
-            }
-
-            const cached = await loadChatHistoryFromCache({
-                platform: String(authStore.loginInfo.platform ?? ''),
-                selfId: String(authStore.loginInfo.uin ?? ''),
-                channelId,
-                limit: HISTORY_PAGE_SIZE,
-                beforeTimeMs: cacheBeforeTime > 0 ? cacheBeforeTime : undefined,
-            })
-            if (isStale()) {
-                uiStore.nowGetHistory = false
-                return
-            }
-            const existingIds = new Set(chatStore.messageList.map((m) => String(m.message_id ?? '')))
-            const addList = cached.filter((m) => {
-                const msgId = String(m.message_id ?? '')
-                return msgId.length === 0 || !existingIds.has(msgId)
-            })
-            if (addList.length > 0) {
-                chatStore.messageList.splice(0, 0, ...addList)
-            }
-            if (cached.length < HISTORY_PAGE_SIZE) {
-                uiStore.canLoadHistory = false
-            }
-            uiStore.nowGetHistory = false
+                if (page === undefined) {
+                    uiStore.loadHistoryFail = true
+                    break
+                }
+            } while (uiStore.canLoadHistory)
+        } catch {
+            if (!isStale()) uiStore.loadHistoryFail = true
+        } finally {
+            if (paging === uiStore.historyPaging) uiStore.nowGetHistory = false
         }
+    }
+
+    async function loadOlderLocal(selfId: string, channelId: string, before: ReturnType<typeof localAnchor>) {
+        // 优先按本地消息 ID 定位，缓存里没有该锚点时才退回时间查询。
+        const byId = before.id ? await dbGetBefore(selfId, channelId, before.id, 20) : []
+        if (byId.length || !Number.isFinite(before.time)) return byId
+        return dbGetBeforeByTime(selfId, channelId, before.time, 20)
     }
 
     function detectSeqGaps(msgs: any[]): string[] {

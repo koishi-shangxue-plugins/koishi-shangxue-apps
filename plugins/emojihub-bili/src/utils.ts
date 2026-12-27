@@ -66,12 +66,23 @@ export function replacePlaceholders(content, context, isRawMode = false) {
   return content;
 }
 
-export async function getAllFiles(dir: string, recursive = true): Promise<string[]> {
+export async function getAllFiles(
+  dir: string, recursive = true, accept: (file: string) => boolean = () => true, signal?: AbortSignal,
+): Promise<string[]> {
   const files: string[] = [];
-  for (const entry of await fs.promises.readdir(dir, { withFileTypes: true })) {
-    const file = path.join(dir, entry.name);
-    if (entry.isFile()) files.push(file);
-    else if (recursive && entry.isDirectory()) files.push(...await getAllFiles(file));
+  const directories = [dir];
+  // 限制目录并发，直接收集匹配文件，避免递归展开大型数组。
+  while (directories.length) {
+    signal?.throwIfAborted();
+    const batch = directories.splice(-8);
+    await Promise.all(batch.map(async current => {
+      const entries = await fs.promises.readdir(current, { withFileTypes: true });
+      signal?.throwIfAborted();
+      for (const entry of entries) {
+        if (entry.isFile() && accept(entry.name)) files.push(path.join(current, entry.name));
+        else if (recursive && entry.isDirectory()) directories.push(path.join(current, entry.name));
+      }
+    }));
   }
   return files;
 }

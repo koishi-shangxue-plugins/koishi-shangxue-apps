@@ -2,97 +2,18 @@ import { Bot, Context, Universal } from 'koishi'
 
 import type { Config, ScheduleTask } from './config'
 import type { PluginLogger } from './logger'
+import { nextOccurrence, parseStart } from './recurrence'
 import { createScheduledSession } from './session'
 
-type TimerDispose = () => void
-
-function findBot(ctx: Context, task: ScheduleTask): Bot<Context> | undefined {
-  return Object.values(ctx.bots).find((bot) => {
-    return bot.selfId === task.botId || bot.user?.id === task.botId
-  })
-}
-
-function isTaskForBot(task: ScheduleTask, bot: Bot<Context>): boolean {
-  return task.botId === bot.selfId || task.botId === bot.user?.id
-}
-
-function getNextTime(task: ScheduleTask, now: Date): Date {
-  const normalizedTime = task.scheduletime.replace(/\//g, '-')
-  const [, timePart = '00:00:00'] = normalizedTime.split(' ')
-  const [hours = 0, minutes = 0, seconds = 0] = timePart.split(':').map(Number)
-
-  let baseTime = new Date(normalizedTime)
-  if (Number.isNaN(baseTime.getTime())) {
-    baseTime = new Date(now)
-    baseTime.setHours(hours, minutes, seconds, 0)
-  }
-
-  if (task.every === 'once') {
-    return baseTime
-  }
-
-  const cycleTime = task.cycletime || 1
-  let nextTime = new Date(baseTime)
-
-  const advanceOneDay = () => {
-    nextTime.setDate(nextTime.getDate() + 1)
-    nextTime.setHours(hours, minutes, seconds, 0)
-  }
-
-  const isAllowedDay = () => {
-    const day = nextTime.getDay()
-    if (task.every === 'weekday') return day >= 1 && day <= 5
-    if (task.every === 'saturday') return day >= 1 && day <= 6
-    return true
-  }
-
-  while (nextTime.getTime() <= now.getTime()) {
-    switch (task.every) {
-      case 'sec':
-        nextTime = new Date(nextTime.getTime() + cycleTime * 1000)
-        break
-      case 'min':
-        nextTime = new Date(nextTime.getTime() + cycleTime * 60000)
-        break
-      case 'hour':
-        nextTime = new Date(nextTime.getTime() + cycleTime * 3600000)
-        break
-      case 'day':
-        nextTime.setDate(nextTime.getDate() + cycleTime)
-        nextTime.setHours(hours, minutes, seconds, 0)
-        break
-      case 'weekday':
-      case 'saturday':
-        for (let i = 0; i < cycleTime; i++) {
-          advanceOneDay()
-          while (!isAllowedDay()) {
-            advanceOneDay()
-          }
-        }
-        break
-      case 'week':
-        nextTime.setDate(nextTime.getDate() + cycleTime * 7)
-        break
-      case 'month': {
-        const current = nextTime.getMonth() + cycleTime
-        nextTime.setFullYear(nextTime.getFullYear() + Math.floor(current / 12))
-        nextTime.setMonth(current % 12)
-        break
-      }
-      case 'year':
-        nextTime.setFullYear(nextTime.getFullYear() + cycleTime)
-        break
-    }
-  }
-
-  return nextTime
+function findOnlineBot(ctx: Context, botId: string): Bot<Context> | undefined {
+  return ctx.bots.find(bot => bot.status === Universal.Status.ONLINE &&
+    (bot.sid === botId || bot.selfId === botId || bot.user?.id === botId))
 }
 
 async function executeTask(ctx: Context, bot: Bot<Context>, task: ScheduleTask, index: number, logger: PluginLogger) {
   try {
     const session = createScheduledSession(bot, task)
     ctx.emit('message-created', session)
-
     if (task.iscommand) {
       await session.execute(task.executecommand)
       logger.debug(`[任务 ${index}] 已执行指令: ${task.executecommand}`)
@@ -107,114 +28,67 @@ async function executeTask(ctx: Context, bot: Bot<Context>, task: ScheduleTask, 
 
 export function registerScheduler(ctx: Context, config: Config, logger: PluginLogger): () => void {
   let disposed = false
-  const timers = new Map<string, TimerDispose>()
-  const running = new Set<string>()
-  const completed = new Set<string>()
-  const pendingLogin = new Set<string>()
+  const timers = new Map<number, () => void>()
 
-  const disposeAll = () => {
-    if (disposed) return
-    disposed = true
-    for (const dispose of timers.values()) dispose()
-    timers.clear()
-    running.clear()
-    completed.clear()
-    pendingLogin.clear()
-  }
+  function start(task: ScheduleTask, index: number) {
+    const anchor = parseStart(task)
+    let offline = false
 
-  if (!config.enablescheduletable || !config.scheduletable?.length) {
-    return disposeAll
-  }
-
-  const getTaskKey = (task: ScheduleTask, index: number): string => {
-    return `${task.botId}:${task.channelId}:${task.every}:${task.executecommand}:${index}`
-  }
-
-  const scheduleTask = (task: ScheduleTask, index: number) => {
-    if (disposed) return
-
-    const key = getTaskKey(task, index)
-    if (timers.has(key) || running.has(key) || completed.has(key)) return
-
-    const bot = findBot(ctx, task)
-    if (!bot || bot.status !== Universal.Status.ONLINE) {
-      logger.warn(`[任务 ${index}] 机器人离线或未找到: ${task.botId}`)
-      return
-    }
-
-    const now = new Date()
-    const nextTime = getNextTime(task, now)
-    if (Number.isNaN(nextTime.getTime())) {
-      logger.error(`[任务 ${index}] 时间解析失败: ${task.scheduletime}`)
-      return
-    }
-
-    if (task.every === 'once' && nextTime.getTime() <= now.getTime()) {
-      completed.add(key)
-      logger.warn(`[任务 ${index}] 一次性任务时间已过，跳过: ${task.scheduletime}`)
-      return
-    }
-
-    const delay = Math.max(nextTime.getTime() - now.getTime(), 0)
-    logger.debug(`[任务 ${index}] 已安排执行时间: ${nextTime.toLocaleString()}`)
-
-    const disposeTimer = ctx.setTimeout(() => {
-      timers.delete(key)
+    function schedule() {
       if (disposed) return
+      const now = new Date()
+      const deadline = nextOccurrence(task, anchor, now)
+      if (!Number.isFinite(new Date(deadline).getTime())) {
+        logger.error(`[任务 ${index}] 开始时间或间隔无效: ${task.scheduletime}`)
+        return
+      }
+      if (deadline <= now.getTime()) {
+        logger.warn(`[任务 ${index}] 执行时间已过，跳过: ${task.scheduletime}`)
+        return
+      }
+      logger.debug(`[任务 ${index}] 已安排执行时间: ${new Date(deadline).toLocaleString()}`)
 
-      running.add(key)
-      void executeTask(ctx, bot, task, index, logger).finally(() => {
-        running.delete(key)
+      function tick() {
+        timers.delete(index)
         if (disposed) return
-
-        if (task.every === 'once') {
-          completed.add(key)
+        const remaining = deadline - Date.now()
+        if (remaining > 0) {
+          // 分段等待并复核目标时间，避免超过 Node 单次延时上限。
+          timers.set(index, ctx.setTimeout(tick, Math.min(remaining, 0x7fffffff)))
           return
         }
 
-        const next = getNextTime(task, new Date())
-        logger.debug(`[任务 ${index}] 已安排下一次执行时间: ${next.toLocaleString()}`)
-        scheduleTask(task, index)
-      })
-    }, delay)
+        // 到点才取当前在线实例，离线期间跳过本轮，重连后按原周期继续。
+        const bot = findOnlineBot(ctx, task.botId)
+        if (!bot) {
+          if (!offline) logger.warn(`[任务 ${index}] 机器人离线，跳过本次执行: ${task.botId}`)
+          offline = true
+          if (task.every !== 'once') schedule()
+          return
+        }
+        offline = false
+        void executeTask(ctx, bot, task, index, logger).finally(() => {
+          // 任务完成后再计算下一轮，避免慢指令重叠或卸载后重新挂载。
+          if (task.every !== 'once') schedule()
+        })
+      }
+      timers.set(index, ctx.setTimeout(tick, Math.min(deadline - now.getTime(), 0x7fffffff)))
+    }
 
-    timers.set(key, disposeTimer)
+    schedule()
   }
 
-  ctx.on('ready', () => {
-    logger.info('定时任务插件已启动')
-    const table = config.scheduletable
-    if (!table) return
-    for (const [index, task] of table.entries()) {
-      scheduleTask(task, index)
-    }
-  })
-
-  ctx.on('login-added', (session) => {
-    if (disposed || !config.scheduletable) return
-
-    const bot = session.bot
-    const tasks = config.scheduletable
-      .map((task, index) => ({ task, index }))
-      .filter(({ task }) => isTaskForBot(task, bot))
-
-    if (tasks.length === 0) return
-
-    const loginKey = bot.sid
-    if (pendingLogin.has(loginKey)) return
-    pendingLogin.add(loginKey)
-
-    // 登录事件先于 start 完成，延迟后再创建定时器
-    const dispose = ctx.setTimeout(() => {
-      timers.delete(`login:${loginKey}`)
-      pendingLogin.delete(loginKey)
+  if (config.enablescheduletable && config.scheduletable?.length) {
+    ctx.on('ready', () => {
       if (disposed) return
-      for (const { task, index } of tasks) {
-        scheduleTask(task, index)
-      }
-    }, 5000)
-    timers.set(`login:${loginKey}`, dispose)
-  })
+      logger.info('定时任务插件已启动')
+      config.scheduletable?.forEach(start)
+    })
+  }
 
-  return disposeAll
+  return () => {
+    disposed = true
+    for (const cancel of timers.values()) cancel()
+    timers.clear()
+  }
 }

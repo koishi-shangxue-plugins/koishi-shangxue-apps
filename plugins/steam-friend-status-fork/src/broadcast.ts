@@ -1,9 +1,10 @@
 import { Context, Universal, h } from "koishi";
 import { downloadAvatar } from "./database";
+import type { DeliveryStore } from "./deliveries";
 import { getGameChangeImg } from "./image";
 import { PluginLogger } from "./logger";
 import { getSteamUserInfoByDatabase } from "./steam";
-import { GameChangeInfo, SteamUserInfo } from "./types";
+import { GameChangeInfo, SteamUser, SteamUserInfo } from "./types";
 import {
   endGameSession,
   formatPlayTime,
@@ -20,33 +21,22 @@ export interface SteamBroadcastConfig {
 
 type SteamPlayer = SteamUserInfo["response"]["players"][number];
 
-interface ChannelState {
-  game: string;
-  playTime?: string;
-}
-
-export interface Delivery {
-  steamId: string;
-  channels: Map<string, ChannelState>;
-}
-
 // 轮询 Steam 状态，并按用户绑定过的群组进行播报
 export async function pollSteamBroadcast(
   ctx: Context,
   config: SteamBroadcastConfig,
   logger: PluginLogger,
-  deliveries: Map<string, Delivery>,
+  store: DeliveryStore,
   shouldStop: () => boolean,
 ): Promise<void> {
   // 先读取开启播报的频道，全部关闭时不发送任何 Steam 请求
   const channels = await ctx.database.get("channel", { usingSteam: true });
+  if (shouldStop()) return;
   if (channels.length === 0) {
-    deliveries.clear();
+    await store.run(async () => store.entries.clear());
     logger.debug("没有开启 Steam 群播报的频道，跳过本轮轮询");
     return;
   }
-  if (shouldStop()) return;
-
   // 只查询仍有关联群组开启播报的用户
   const enabledChannelIds = new Set(channels.map((channel) => channel.id));
   const allUserData = (
@@ -54,25 +44,50 @@ export async function pollSteamBroadcast(
   ).filter((user) =>
     user.effectGroups.some((channelId) => enabledChannelIds.has(channelId)),
   );
+  if (shouldStop()) return;
   if (allUserData.length === 0) {
-    deliveries.clear();
+    await store.run(async () => store.entries.clear());
     logger.debug("开启播报的群组中没有已绑定的 Steam 用户，跳过本轮轮询");
     return;
   }
-  if (shouldStop()) return;
-
   const steamUserInfo = await getSteamUserInfoByDatabase(
     ctx,
     allUserData,
     config.SteamApiKey,
   );
-  if (!steamUserInfo) {
-    logger.warn("Steam 用户状态获取失败，本轮保留上次播报状态");
-    return;
-  }
   if (shouldStop()) return;
+  await store.run(async () => {
+    store.expire();
+    // 重试期间可能发生退订、解绑或切换机器人，补发前重新核对。
+    if (store.entries.size) {
+      const [latestChannels, latestUsers] = await Promise.all([
+        ctx.database.get("channel", { usingSteam: true }),
+        ctx.database.get("SteamUser", { userId: allUserData.map(user => user.userId) }),
+      ]);
+      if (shouldStop()) return;
+      const enabled = new Set(latestChannels.map(channel => channel.id));
+      const users = latestUsers.filter(user => user.effectGroups.some(id => enabled.has(id)));
+      await deliver(ctx, config, logger, store, shouldStop, steamUserInfo, latestChannels, users);
+      return;
+    }
+    await deliver(ctx, config, logger, store, shouldStop, steamUserInfo, channels, allUserData);
+  });
+}
 
-  const players = new Map(steamUserInfo.response.players.map(player => [player.steamid, player]));
+async function deliver(
+  ctx: Context,
+  config: SteamBroadcastConfig,
+  logger: PluginLogger,
+  store: DeliveryStore,
+  shouldStop: () => boolean,
+  steamUserInfo: SteamUserInfo | undefined,
+  channels: { platform: string; id: string; assignee: string }[],
+  allUserData: SteamUser[],
+) {
+  const deliveries = store.entries;
+  if (!steamUserInfo) logger.warn("Steam 用户状态获取失败，本轮保留上次播报状态");
+  const players = new Map(steamUserInfo?.response.players.map(player => [player.steamid, player] as const));
+  const destinationOf = (channel: typeof channels[number]) => JSON.stringify([channel.platform, channel.id]);
   const subscribed = new Set(allUserData.map(user => user.userId));
   for (const id of deliveries.keys()) {
     if (!subscribed.has(id)) deliveries.delete(id);
@@ -80,7 +95,16 @@ export async function pollSteamBroadcast(
 
   for (const user of allUserData) {
     if (shouldStop()) return;
+    const pending = deliveries.get(user.userId);
     const player = players.get(user.steamId);
+    const targetChannels = pending ? channels.filter(channel => user.effectGroups.includes(channel.id)) : undefined;
+    if (pending) {
+      const targets = new Set(targetChannels.map(destinationOf));
+      for (const key of pending.channels.keys()) {
+        if (!targets.has(key)) pending.channels.delete(key);
+      }
+      if (!pending.channels.size) deliveries.delete(user.userId);
+    }
     // API 暂时遗漏用户时，不把缺失误判为下线。
     if (!player) continue;
     if (user.steamName !== player.personaname) {
@@ -89,28 +113,16 @@ export async function pollSteamBroadcast(
 
     const current = player.gameextrainfo?.trim() || "";
     const previous = user.lastPlayedGame?.trim() || "";
-    let delivery = deliveries.get(user.userId);
-    if (delivery && delivery.steamId !== user.steamId) {
-      deliveries.delete(user.userId);
-      delivery = undefined;
-    }
-    if (current === previous && !delivery) continue;
+    const delivery = store.get(user, current, previous);
+    if (!delivery) continue;
 
-    const targetChannels = channels.filter(channel => user.effectGroups.includes(channel.id));
-    const destinationOf = (channel: typeof channels[number]) => JSON.stringify([channel.platform, channel.id]);
-    const targets = new Set(targetChannels.map(destinationOf));
-    delivery ??= { steamId: user.steamId, channels: new Map() };
-    for (const key of delivery.channels.keys()) {
-      if (!targets.has(key)) delivery.channels.delete(key);
-    }
     const playTime = previous && previous !== current
       ? await getCurrentPlayTime(ctx, user.userId, previous) : undefined;
     if (shouldStop()) return;
-    deliveries.set(user.userId, delivery);
     const userName = config.useSteamName ? player.personaname : user.userName;
     const images = new Map<string, h | undefined>();
 
-    for (const channel of targetChannels) {
+    for (const channel of targetChannels ?? channels.filter(channel => user.effectGroups.includes(channel.id))) {
       if (shouldStop()) return;
       const destination = destinationOf(channel);
       // 离线群保留上次真正送达的游戏；状态再次改变时直接合并到最新状态。
@@ -161,7 +173,10 @@ export async function pollSteamBroadcast(
     if (previous !== current) {
       // 游戏会话独立于各群的发送结果，避免长期离线的群阻塞其他群。
       try {
-        await ctx.database.set("SteamUser", { userId: user.userId }, { lastPlayedGame: current });
+        // 有未送达群时先落盘，避免重启后只剩已更新的游戏状态。
+        if ([...delivery.channels.values()].some(state => state.game !== current)) await store.save();
+        if (shouldStop()) return;
+        await ctx.database.set("SteamUser", { userId: user.userId, steamId: user.steamId }, { lastPlayedGame: current });
       } catch (error) {
         logger.error("更新 Steam 游戏状态失败:", error);
         continue;

@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto'
 import { Config } from './config'
 import { ContactCacheItem, MessageRecord, PinnedState, SelfMessageRecord } from './types'
 import { PluginLogger } from './logger'
-import { History } from './history'
+import { History, type HistoryCursor } from './history'
 
 function encodeKeyPart(value: string): string {
   return encodeURIComponent(value)
@@ -314,6 +314,25 @@ export class ChatDatabase {
   async upsertSelfMessage(record: SelfMessageRecord) {
     const store = this.history
     await store.run(() => store.append(record, true, this.config.maxMessagesPerChannel))
+  }
+
+  async historyPage(platform: string, selfId: string, channelId: string, cursor: HistoryCursor, limit: number, selfOnly = false) {
+    const store = this.history
+    const { entries, nextCursor } = await store.run(() =>
+      store.page(platform, selfId, channelId, cursor, limit, selfOnly ? true : undefined))
+    const messages: MessageRecord[] = []
+    const selfMessages: SelfMessageRecord[] = []
+    for (const { self, key, time, value } of entries.reverse()) {
+      // 游标仅随响应返回，不改变历史记录的持久化格式。
+      if (self) {
+        const record = this.parseSelfMessage(value)
+        if (record) selfMessages.push(Object.assign(record, { historyKey: key, historyTime: time }))
+      } else {
+        const record: MessageRecord = JSON.parse(value)
+        messages.push(Object.assign(record, { historyKey: key, historyTime: time }))
+      }
+    }
+    return { messages, selfMessages, nextCursor }
   }
 
   async listSelfMessages(

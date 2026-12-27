@@ -1,5 +1,6 @@
 import { resourcesFor } from './resources';
 import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import fs from "node:fs";
 import path from "node:path";
 import { type Context } from "koishi";
@@ -146,11 +147,9 @@ async function getRandomImageFromFolder(
   ctx: Context,
   local_picture_name: string[] | null,
 ) {
-  const key = 'folder:' + config.searchSubfolders + ':' + folderPath;
-  let files = await resourcesFor(ctx).read(key, async () => {
-    const list = await getAllFiles(folderPath, config.searchSubfolders);
-    return list.filter(isImageFile);
-  });
+  const recursive = config.searchSubfolders ?? true;
+  let files = await resourcesFor(ctx).read(folderPath, recursive, signal =>
+    getAllFiles(folderPath, recursive, isImageFile, signal));
 
   if (files.length === 0) {
     logError("文件夹中未找到有效图片文件（jpg,png,gif,webp,bmp）");
@@ -158,6 +157,7 @@ async function getRandomImageFromFolder(
   }
 
   if (local_picture_name?.length > 0) {
+    const keywords = local_picture_name.map(keyword => keyword.toLowerCase());
     files = files.filter((file) => {
       let filenameToMatch;
       if (config.searchSubfoldersWithfilename && config.searchSubfolders) {
@@ -166,7 +166,7 @@ async function getRandomImageFromFolder(
         filenameToMatch = path.basename(file);
       }
       const filenameLower = filenameToMatch.toLowerCase();
-      return local_picture_name.every((keyword) => filenameLower.includes(keyword.toLowerCase()));
+      return keywords.every(keyword => filenameLower.includes(keyword));
     });
     if (files.length === 0) {
       logError(`未找到匹配关键词 "${local_picture_name.join(" ")}" 的图片文件`);
@@ -198,8 +198,8 @@ export async function getRandomImageUrlFromFile(
   let urls: string[];
   let imageUrl: string;
   try {
-    urls = await resourcesFor(ctx).read('text:' + txtPath, async () => {
-      const text = await fs.promises.readFile(txtPath, 'utf8');
+    urls = await resourcesFor(ctx).read(txtPath, false, async signal => {
+      const text = await fs.promises.readFile(txtPath, { encoding: 'utf8', signal });
       return text.split('\n').filter(url => url.trim() !== '');
     });
   } catch (error) {
@@ -232,29 +232,33 @@ export async function getRandomImageUrlFromFile(
     const normalizedList = config.LocalSendNetworkPicturesList.split(/\n|,|，/).map((item) => item.trim().toLowerCase());
     const lowerCaseCommand = command.toLowerCase();
     if (normalizedList.includes(lowerCaseCommand)) {
-      const resourcesBeforeDownload = resourcesFor(ctx);
-      if (resourcesBeforeDownload.disposed) return { imageUrl: null, isLocal: false };
-      const outputPath = path.join(__dirname, randomUUID() + '.png');
+      const resources = resourcesFor(ctx);
       try {
-        const localOutputPath = await downloadImage(txtUrl, outputPath, ctx);
-        const resources = resourcesBeforeDownload;
-        if (resources.disposed) {
-          await fs.promises.unlink(localOutputPath);
-          return { imageUrl: null, isLocal: false };
-        }
-        resources.temporary.add(localOutputPath);
-        ctx.setTimeout(async () => {
+        const result = await resources.download(async signal => {
+          const file = path.join(tmpdir(), 'emojihub-' + randomUUID() + '.png');
           try {
-            await fs.promises.unlink(localOutputPath);
-            resources.temporary.delete(localOutputPath);
+            await downloadImage(txtUrl, file, ctx, signal);
+            const stats = await fs.promises.stat(file);
+            signal.throwIfAborted();
+            resources.track(file, config.deletePictime ?? 10);
+            logInfoformat(config, channelId, command, `下载并发送本地图片: ${file}`);
+            // 本地模板还依赖文件名、修改时间和大小。
+            return {
+              imageUrl: toLocalImageUrl(ctx, file),
+              isLocal: true,
+              imagePath: file,
+              imageName: path.basename(file),
+              imageTime: stats.mtime,
+              imageSize: stats.size,
+            };
           } catch (error) {
-            logError(String(error));
+            await resources.remove(file);
+            throw error;
           }
-        }, config.deletePictime * 1000);
-        logInfoformat(config, channelId, command, `下载并发送本地图片: ${localOutputPath}`);
-        const localImageUrl = toLocalImageUrl(ctx, localOutputPath);
-        return { imageUrl: localImageUrl, isLocal: true, imagePath: localOutputPath };
+        });
+        return result ?? { imageUrl: null, isLocal: false };
       } catch (downloadError) {
+        if (resources.disposed) return { imageUrl: null, isLocal: false };
         logError(`图片下载失败：${downloadError.message}`);
         return { imageUrl: null, isLocal: false };
       }
@@ -265,16 +269,10 @@ export async function getRandomImageUrlFromFile(
   return { imageUrl, isLocal: false };
 }
 
-export async function downloadImage(url: string, outputPath: string, ctx: Context) {
-  try {
-    const response = await ctx.http.get(url, { responseType: "arraybuffer" });
-    const buffer = Buffer.from(response);
-    await fs.promises.writeFile(outputPath, buffer);
-    return outputPath;
-  } catch (error) {
-    logError(`下载图片失败: ${error.message}`);
-    throw error;
-  }
+export async function downloadImage(url: string, outputPath: string, ctx: Context, signal?: AbortSignal) {
+  const response = await ctx.http.get(url, { responseType: "arraybuffer", timeout: 30000, signal });
+  await fs.promises.writeFile(outputPath, Buffer.from(response), { signal });
+  return outputPath;
 }
 
 export function listAllCommands(config: Config): string[] {

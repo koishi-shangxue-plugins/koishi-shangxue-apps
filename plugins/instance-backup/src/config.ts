@@ -13,6 +13,7 @@ export interface Config {
   ParentFolderName: string
   /** 遇到不存在的源路径时是否跳过 */
   skip_nonexistent_films: boolean
+  directoryMode?: 'preserve' | 'mirror'
   /** cron 表达式 */
   cronvalue: string
   /** 调试日志开关 */
@@ -74,6 +75,10 @@ export const Config: Schema<Config> = Schema.intersect([
   }).description('备份到本地'),
 
   Schema.object({
+    directoryMode: Schema.union([
+      Schema.const('preserve').description('仅更新清单文件，保留额外文件'),
+      Schema.const('mirror').description('完整镜像，移除所选目录内的额外文件'),
+    ]).role('radio').default('preserve').description('目录备份模式'),
     skip_nonexistent_films: Schema.boolean()
       .default(true)
       .description('自动跳过不存在的文件或目录；关闭时遇到缺失路径会视为备份失败'),

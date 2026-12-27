@@ -1,6 +1,6 @@
 import { Session } from 'koishi'
 import { PluginLogger } from './logger'
-import { buildMenuMessage } from './template'
+import { buildMenuMessage, type TemplateCache } from './template'
 import { SendSequenceOptions } from './types'
 
 interface SendableMessage {
@@ -83,13 +83,16 @@ async function sendMenuMessage(session: Session, message: unknown): Promise<void
 export async function sendMenuSequence(
   options: SendSequenceOptions,
   logger: PluginLogger,
+  cache: TemplateCache,
 ): Promise<void> {
   const { baseDir, session, config, args, interactionId } = options
   let nextSequence = 1
 
   for (const [index, template] of config.send_sequence.entries()) {
     try {
-      const message = buildMenuMessage(baseDir, template, session, config, interactionId, args)
+      if (!cache.active) return
+      const message = await buildMenuMessage(cache, baseDir, template, session, config, interactionId, args)
+      if (!cache.active) return
       logger.debug(`第 ${index + 1} 步生成的消息内容：`, message)
 
       let preparedMessage = withMessageSequence(message, nextSequence)
@@ -97,6 +100,7 @@ export async function sendMenuSequence(
       try {
         await sendMenuMessage(session, preparedMessage)
       } catch (error) {
+        if (!cache.active) return
         if (getErrorCode(error) !== 40054005) {
           throw error
         }
@@ -109,6 +113,7 @@ export async function sendMenuSequence(
 
       nextSequence += 1
     } catch (error) {
+      if (!cache.active) return
       logger.error(`发送第 ${index + 1} 步 ${template} 模板时出错`, error)
     }
   }

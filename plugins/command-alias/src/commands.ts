@@ -114,9 +114,8 @@ export function registerCommands(
     }
 
     const original = findOriginalCommand(ctx, getCommandNames(config), rawName)
-    if (!original) return '未找到原始指令，无法删除对应别名'
-
-    return store.remove(session.platform, groupId, normalizeCommandName(original.name), aliasName)
+    // 插件卸载后仍允许按已保存的原名解绑。
+    return store.remove(session.platform, groupId, original ? normalizeCommandName(original.name) : rawName, aliasName)
   })
 
   ctx.command(`${config.baseCommand}.${config.listCommand}`, '查看当前群组的指令别名')

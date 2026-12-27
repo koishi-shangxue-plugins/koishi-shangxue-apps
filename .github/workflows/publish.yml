@@ -39,7 +39,7 @@ jobs:
           for (const path of git('ls-files', '--', 'plugins/*/package.json').trim().split('\n')) {
             if (!/^plugins\/[a-zA-Z0-9_-]+\/package\.json$/.test(path)) continue
             const { name, version, private: internal } = JSON.parse(readFileSync(path))
-            if (internal || ["koishi-plugin-ademo", "koishi-plugin-auto-config-on-install", "koishi-plugin-beta-dxl-bert-vits", "koishi-plugin-electricity-bill-check", "koishi-plugin-vscode-blockly", "koishi-plugin-quiz-master", "koishi-plugin-testplugin", "koishi-plugin-ba-plugin"].includes(name)) continue
+            if (internal || ["koishi-plugin-ademo", "koishi-plugin-auto-config-on-install", "koishi-plugin-beta-dxl-bert-vits", "koishi-plugin-quiz-master", "koishi-plugin-testplugin", "koishi-plugin-ba-plugin"].includes(name)) continue
             if (RETRY) {
               if (name !== RETRY) continue
             } else {

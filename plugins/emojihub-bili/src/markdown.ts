@@ -2,7 +2,7 @@ import { Context, Session } from "koishi";
 import { Config } from "./config";
 import { h } from "koishi";
 import { replacePlaceholders, logInfo, logError } from "./utils";
-import { loadCanvasImageSource } from "./canvas-source";
+import { readImageSize } from "./canvas-source";
 
 // QQ 官方按钮限制：最多 5 行，每行最多 10 个按钮
 const MAX_KEYBOARD_ROWS = 5;
@@ -178,15 +178,9 @@ export async function markdown(
     originalHeight = parseInt(sizeMatch[2], 10);
   } else {
     const loadTarget = localimage || imageUrl;
-    const canvasimage = await loadCanvasImageSource(ctx, String(loadTarget));
-    try {
-      // @ts-ignore
-      originalWidth = canvasimage.naturalWidth || canvasimage.width;
-      // @ts-ignore
-      originalHeight = canvasimage.naturalHeight || canvasimage.height;
-    } finally {
-      await canvasimage.dispose();
-    }
+    const size = await readImageSize(ctx, String(loadTarget));
+    originalWidth = size.width;
+    originalHeight = size.height;
   }
 
   try {
@@ -225,7 +219,7 @@ export async function markdown(
 }
 
 export async function sendmarkdownMessage(ctx, session, message, config?: Config) {
-  if (!message) return;
+  if (!message || !ctx.scope.isActive) return;
   if (config) logInfo(config, "正在调用sendmarkdownMessage发送md");
   try {
     const { guild, user } = session.event;

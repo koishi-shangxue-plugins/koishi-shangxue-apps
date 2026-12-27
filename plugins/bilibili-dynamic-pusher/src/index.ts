@@ -76,6 +76,10 @@ type DynamicType =
   | '合集动态 (DYNAMIC_TYPE_UGC_SEASON)'
 
 export interface Config {
+  queueLimit: number
+  pushLifetime: number
+  maxRetries: number
+  loggerinfo: boolean
   // 是否启用自动推送
   enableAutoPush: boolean
   // 推送的动态类型过滤
@@ -93,6 +97,10 @@ export interface Config {
 
 export const Config: Schema<Config> = Schema.object({
   enableAutoPush: Schema.boolean().default(true).description('启用自动推送'),
+  queueLimit: Schema.number().min(1).max(2000).step(1).default(256).description('单个机器人最多等待推送的条数，满时保留已排队的推送'),
+  pushLifetime: Schema.number().min(1).max(1440).step(1).default(10).description('推送有效期（分钟），机器人离线时最多等待至过期'),
+  maxRetries: Schema.number().min(0).max(5).step(1).default(2).description('发送失败后的重试次数，离线等待不消耗次数'),
+  loggerinfo: Schema.boolean().default(false).description('输出推送队列调试日志'),
   pushTypes: Schema.array(Schema.union([
     Schema.const('视频动态 (DYNAMIC_TYPE_AV)' as const),
     Schema.const('图片动态 (DYNAMIC_TYPE_DRAW)' as const),
@@ -135,12 +143,17 @@ export function apply(ctx: Context, config: Config) {
 
     const actualPushTypes = config.pushTypes.map(type => type.match(/\(([^)]+)\)/)?.[1] ?? type)
 
+    function onlineBot({ platform, selfId }: Destination) {
+      return ctx.bots.find(b => b.platform === platform && (b.selfId === selfId || b.user?.id === selfId)
+        && b.status === Universal.Status.ONLINE)
+    }
+
     async function sendToChannel(target: Destination, message: string, coverUrl?: string) {
       if (disposed || !target.channelId) return false
       const { platform, selfId, channelId } = target
       try {
-        const bot = ctx.bots.find(b => b.platform === platform && (b.selfId === selfId || b.user?.id === selfId))
-        if (bot?.status !== Universal.Status.ONLINE) {
+        const bot = onlineBot(target)
+        if (!bot) {
           ctx.logger.warn('推送机器人离线或未找到', platform, selfId)
           return false
         }
@@ -161,15 +174,27 @@ export function apply(ctx: Context, config: Config) {
     }
 
     if (config.enableAutoPush) {
-      const enqueue = createQueue(ctx, store, sendToChannel, error => ctx.logger.error('推送失败', error))
+      const enqueue = createQueue(ctx, store, config, {
+        online: target => !!onlineBot(target),
+        send: sendToChannel,
+        warn: message => ctx.logger.warn(message),
+        debug: message => { if (config.loggerinfo) ctx.logger.info(message) },
+      })
       ctx.on('bilibili/dynamic-update', (data: DynamicEventData) => {
         if (!actualPushTypes.includes(data.type)) return
         const { video, article, images, live } = data.content
         const cover = video?.cover || article?.covers?.[0] || images?.[0] || live?.cover
-        return enqueue(String(data.author.uid), formatDynamicMessage(data, config), cover, data.type)
+        const message = formatDynamicMessage(data, config)
+        enqueue({
+          uid: String(data.author.uid), type: data.type, cover, message,
+          eventId: 'dynamic:' + (data.dynamicId || JSON.stringify([data.author.timestamp, message, cover])),
+        })
       })
       ctx.on('bilibili/live-update', (data: LiveEventData) => {
-        return enqueue(String(data.user.mid), formatLiveMessage(data), data.user.face)
+        enqueue({
+          uid: String(data.user.mid), message: formatLiveMessage(data), cover: data.user.face,
+          eventId: JSON.stringify([data.type, data.room.room_id, data.room.title, data.room.jump_url]),
+        })
       })
     }
 

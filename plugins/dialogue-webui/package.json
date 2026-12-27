@@ -1,7 +1,7 @@
 {
   "name": "koishi-plugin-dialogue-webui",
   "description": "也许是dialogue插件的webui版本（？）灵感来自 word-core 插件",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/koishi-shangxue-plugins/koishi-shangxue-apps.git",
